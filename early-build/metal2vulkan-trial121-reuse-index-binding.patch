@@ -1,0 +1,168 @@
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 93a9b44..572ec6e 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -26,7 +26,27 @@ use crate::visibility::{Queries, Query};
+ use ash::vk;
+ use std::sync::atomic::Ordering;
+ use std::sync::atomic::Ordering::Relaxed;
+-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
++use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
++
++fn index_reuse_enabled() -> bool {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        #[cfg(target_os = "ios")]
++        {
++            use std::{io::Write, path::Path};
++
++            let enabled = Path::new("/private/var/ngpu/debug/reuse-index-binding").exists();
++            let executable = std::env::args_os().next();
++            let name = executable.as_ref().and_then(|path| Path::new(path).file_name());
++            if name.is_some_and(|name| name == "metal_mesh" || name == "sponza-metal") {
++                let _ = writeln!(std::io::stderr(), "DADA_M2V_INDEX_BINDING enabled={}", u8::from(enabled));
++            }
++            enabled
++        }
++        #[cfg(not(target_os = "ios"))]
++        false
++    })
++}
+ 
+ /// `MTLCommandBuffer`.
+ ///
+@@ -227,6 +247,9 @@ pub(crate) struct Building {
+     /// The vertex buffers bound in the current segment's command buffer: binding, buffer and
+     /// offset. Vulkan keeps a binding across renderings and pipeline binds of one command buffer.
+     vertex: Vec<(u32, vk::Buffer, u64)>,
++    /// The current Vulkan segment's index binding. Device-generated commands can clobber it.
++    index: Option<(vk::Buffer, u64, vk::IndexType)>,
++    pub(crate) reuse_index_bindings: bool,
+     /// What the encoders counted since the last one ended, added to the device's counters as each
+     /// ends ([`CommandBuffer::close_encoder`]).
+     tally: Tally,
+@@ -438,6 +461,8 @@ impl CommandBuffer {
+                         pushed: Pushed::default(),
+                         host_written: false,
+                         vertex: Vec::new(),
++                        index: None,
++                        reuse_index_bindings: index_reuse_enabled(),
+                         tally: Tally::default(),
+                         presents: Vec::new(),
+                         marks: None,
+@@ -1019,6 +1044,7 @@ impl Building {
+         self.drawn = None;
+         self.pushed = Pushed::default();
+         self.vertex.clear();
++        self.index = None;
+         Ok(command)
+     }
+ 
+@@ -1360,6 +1386,25 @@ impl Building {
+         }
+     }
+ 
++    pub(crate) fn index_needed(
++        &mut self,
++        buffer: vk::Buffer,
++        offset: u64,
++        index_type: vk::IndexType,
++    ) -> bool {
++        if !self.reuse_index_bindings {
++            return true;
++        }
++        let binding = Some((buffer, offset, index_type));
++        let needed = self.index != binding;
++        self.index = binding;
++        needed
++    }
++
++    pub(crate) fn index_lost(&mut self) {
++        self.index = None;
++    }
++
+     /// Whether `push`, the push bytes of a dispatch or a draw from offset 0, needs recording in
+     /// the current command buffer: its push bytes do not already begin with it. They do from now.
+     pub(crate) fn push_needed(&mut self, push: &[u8]) -> bool {
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index f4c584b..fade1b2 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -578,6 +578,20 @@ enum Call<'a> {
+ 
+ /// The bytes of a draw's indirect arguments: `VkDrawIndexedIndirectCommand`'s 20 for an indexed
+ /// draw, `VkDrawIndirectCommand`'s 16 for another.
++/// Fold a Metal draw's offset into Vulkan firstIndex, leaving the buffer's allocation offset
++/// bound for other direct draws. The existing validation already checked alignment and bounds.
++fn direct_index_binding(
++    effective_offset: u64,
++    metal_offset: u64,
++    index_size: u64,
++    count: u32,
++) -> (u64, u32) {
++    match u32::try_from(metal_offset / index_size) {
++        Ok(first) if first.checked_add(count).is_some() => (effective_offset - metal_offset, first),
++        _ => (effective_offset, 0),
++    }
++}
++
+ fn indirect_bytes(indexed: bool) -> u64 {
+     match indexed {
+         true => 20,
+@@ -2705,16 +2719,27 @@ impl RenderCommandEncoder {
+                     Call::Indexed {
+                         index_count,
+                         base_vertex,
+-                        ..
++                        indices,
+                     },
+                     Some((_, buffer, offset, ty)),
+                 ) => {
+-                    device.cmd_bind_index_buffer(command, buffer, offset, ty);
++                    let (offset, first) = if building.reuse_index_bindings {
++                        let size = match indices.index_type {
++                            IndexType::UInt16 => 2,
++                            IndexType::UInt32 => 4,
++                        };
++                        direct_index_binding(offset, indices.offset, size, index_count)
++                    } else {
++                        (offset, 0)
++                    };
++                    if building.index_needed(buffer, offset, ty) {
++                        device.cmd_bind_index_buffer(command, buffer, offset, ty);
++                    }
+                     device.cmd_draw_indexed(
+                         command,
+                         index_count,
+                         instance_count,
+-                        0,
++                        first,
+                         base_vertex,
+                         base_instance,
+                     );
+@@ -2755,7 +2780,9 @@ impl RenderCommandEncoder {
+                     let stride = indirect_bytes(index.is_some()) as u32;
+                     match index {
+                         Some((_, buffer, index_offset, ty)) => {
+-                            device.cmd_bind_index_buffer(command, buffer, index_offset, ty);
++                            if building.index_needed(buffer, index_offset, ty) {
++                                device.cmd_bind_index_buffer(command, buffer, index_offset, ty);
++                            }
+                             device.cmd_draw_indexed_indirect(
+                                 command,
+                                 reached,
+@@ -2824,12 +2851,12 @@ impl RenderCommandEncoder {
+             }
+         }
+         // An execution holds its records, layout and region until the command buffer retires,
+-        // and leaves the push bytes undefined (and the index buffer, which every indexed draw
+-        // binds again).
++        // and leaves the push bytes and index binding undefined.
+         if let (Call::Commands { buffer, .. }, Some((_, executed, _))) = (call, execution) {
+             building.keep_block(buffer.records());
+             building.keep_executed(executed);
+             building.pushes_lost();
++            building.index_lost();
+         }
+         if self.facts.levels {
+             building.count(Metric::LevelFieldCommands);

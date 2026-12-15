@@ -1,0 +1,118 @@
+--- a/hakios_dada_cpu.c
++++ b/hakios_dada_cpu.c
+@@ -535,6 +535,15 @@
+ 	uint32_t khz[64];
+ } dom[4];
+ static uint32_t domains;
++static bool opp_sorted95[4];
++static inline uint32_t
++opp_ceiling95(const uint32_t *khz, uint32_t top, uint64_t target, bool sorted)
++{
++	if (sorted && target >= khz[top]) return top;
++	uint32_t n = 0;
++	while (n < top && khz[n] < target) n++;
++	return n;
++}
+ 
+ /* Runtime CPU performance profile & telemetry (0 B cmdline growth; default profile 0 = balanced). */
+ static volatile int      g_cpu_profile;            /* 0=balanced(2.4G), 1=perf(3.07/3.53G), 2=gaming(3.53/4.09G) */
+@@ -1123,6 +1132,9 @@
+ 			}
+ 		}
+ 		dom[d].levels = MIN(index, 64u);
++		opp_sorted95[d] = dom[d].levels != 0;
++		for (uint32_t j = 1; j < dom[d].levels; j++)
++			if (dom[d].khz[j-1] >= dom[d].khz[j]) opp_sorted95[d] = false;
+ 		dom[d].top_sustained = 0;
+ 		for (uint32_t l = 0; l < dom[d].levels; l++) {
+ 			if (dom[d].khz[l] <= dom[d].sustained_khz || dom[d].sustained_khz == 0) {
+@@ -1161,11 +1173,13 @@
+ 		in[1] = dom[d].top_sustained;
+ 		r = scmi(SCMI_PERF, 7, in, 2, out, 8, &n);
+ 		in[0] = d;
++		int32_t readback95 = -1;
+ 		if (scmi(SCMI_PERF, 8, in, 1, out + 4, 4, &n) == 0 && n > 1 && out[4] == 0u && out[5] < dom[d].levels) {
++			readback95 = (int32_t)out[5];
+ 			dom[d].now = out[5];
+ 		}
+ 		say("domain %u asked for level %u (%u kHz): %d/%d, level now %d\n", d, dom[d].top_sustained,
+-		    dom[d].khz[dom[d].top_sustained], r, (int)out[0], (int)out[5]);
++		    dom[d].khz[dom[d].top_sustained], r, (int)out[0], (int)readback95);
+ 	}
+ 	if (stage == 1 || boot_log != 0u) {
+ 		delay_for_interval(50, NSEC_PER_MSEC);
+@@ -5228,25 +5242,15 @@
+ 			if (burst_floor_khz > want_khz) {
+ 				want_khz = burst_floor_khz;
+ 			}
+-			uint32_t want = 0;
+-			uint32_t bwant = 0;
+-			uint32_t s1_bwant = 0;
+-			uint32_t dom_top = MAX(dom[d].top_sustained, eff_cap[d]);
+-
+-			while (want < dom_top && dom[d].khz[want] < want_khz) {
+-				want++;
+-			}
++			uint32_t top95 = dom[d].top_sustained;
++			bool sorted95 = opp_sorted95[d];
++			uint32_t want = opp_ceiling95(dom[d].khz, MAX(top95, eff_cap[d]), want_khz, sorted95);
++			uint32_t s1_khz = 0;
+ 			if (boost_khz != 0) {
+-				uint32_t s1_khz = dada_cpu_touch_boost_khz_v28(eff_mode, g_cpu_profile, boost_khz, d, 1u);
+-				uint32_t eff_boost = dada_cpu_touch_boost_khz_v28(eff_mode, g_cpu_profile, boost_khz, d, touch_stage);
+-
+-				while (s1_bwant < dom[d].top_sustained && dom[d].khz[s1_bwant] < s1_khz) {
+-					s1_bwant++;
+-				}
+-				while (bwant < dom[d].top_sustained && dom[d].khz[bwant] < eff_boost) {
+-					bwant++;
+-				}
++				s1_khz = dada_cpu_touch_boost_khz_v28(eff_mode, g_cpu_profile, boost_khz, d, 1u);
+ 				if (boosted) {
++					uint32_t eff_boost = dada_cpu_touch_boost_khz_v28(eff_mode, g_cpu_profile, boost_khz, d, touch_stage);
++					uint32_t bwant = opp_ceiling95(dom[d].khz, top95, eff_boost, sorted95);
+ 					want = MAX(want, bwant);
+ 				}
+ 			}
+@@ -5254,9 +5258,9 @@
+ 				__atomic_add_fetch(&g_stat_dark_caps, 1ull, __ATOMIC_RELAXED);
+ 			}
+ 			want = MIN(want, eff_cap[d]);
++			uint32_t knee_lvl = dada_cpu_level_for_max_khz(dom[d].khz, dom[d].levels,
++			    top95, knee_khz);
+ 			if (d == 1u) {
+-				uint32_t knee_lvl = dada_cpu_level_for_max_khz(dom[d].khz, dom[d].levels,
+-				    dom[d].top_sustained, knee_khz);
+ 				uint32_t damped = dada_cpu_prime_ramp_damp_lvl_w46(eff_mode, g_cpu_profile, d,
+ 				    panel_dark, touch_stage, temp, fan_duty_now, level[d], want, knee_lvl,
+ 				    eff_cap[d], dom[d].khz, compute_burst);
+@@ -5266,8 +5270,6 @@
+ 				}
+ 			}
+ 			if (d <= 1u) {
+-				uint32_t knee_lvl = dada_cpu_level_for_max_khz(dom[d].khz, dom[d].levels,
+-				    dom[d].top_sustained, knee_khz);
+ 				uint32_t soft_touch = dada_soft_cap_touch_stage_w30(touch_stage, burst_floor_khz,
+ 				    temp, dom_temp[d]);
+ 				uint32_t capped = dada_cpu_thermal_soft_cap_lvl_w46(eff_mode, g_cpu_profile, d,
+@@ -5302,7 +5304,10 @@
+ 					}
+ 				}
+ 			}
+-			if (boost_khz != 0 && level[d] < MIN(s1_bwant, eff_cap[d])) {
++			/* For increasing OPP tables, level < lower_bound(target) iff khz[level] < target. */
++			if (boost_khz != 0 && level[d] < eff_cap[d] && level[d] < top95 &&
++			    (sorted95 ? dom[d].khz[level[d]] < s1_khz :
++			    level[d] < opp_ceiling95(dom[d].khz, top95, s1_khz, false))) {
+ 				cpu_below_boost = true;
+ 			}
+ 			if (!short_sample) {
+@@ -5557,7 +5562,7 @@
+ 		g_stat_gpu_busy = gpu_busy / 10u;
+ 		g_stat_gpu_ema_busy = gpu_ema / 10u;
+ 		g_stat_ddr_ib = cur_ddr_ib;
+-		if (!short_sample && !panel_dark) {
++		if (gov_log && !short_sample && !panel_dark) {
+ 			sample_ms += window_ms;
+ 			if (sample_ms >= 2000u) {
+ 				sample_ms = 0;

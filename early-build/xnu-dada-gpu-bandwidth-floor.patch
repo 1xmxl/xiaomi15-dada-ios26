@@ -1,0 +1,23 @@
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -1311,12 +1311,17 @@
+ /* boot-arg dadagpu_bw=0: the single "off" level of before, so the GMU never votes memory bandwidth (A/B) */
+ static TUNABLE(uint32_t, gpu_bw_on, "dadagpu_bw", 1);
+ static uint32_t bus_levels = 1;                 /* the levels the GMU's bus table has; 1: every bw index is 0 */
+-
+-/* the bw index a GX_BW_PERF_VOTE carries with gpu_speeds[speed]: its pwrlevel's qcom,bus-freq, if the table has it */
++static TUNABLE(uint32_t, gpu_bus_floor, "dadagpu_bus_floor", 0);
++
++/* Vote the OPP's bandwidth with every speed, bounded by the table accepted by this GMU. */
+ static uint32_t
+ gpu_bus_index(uint32_t speed)
+ {
+-	return speed < GPU_SPEEDS && gpu_speeds[speed].bus < bus_levels ? gpu_speeds[speed].bus : 0;
++	if (speed == 0 || speed >= GPU_SPEEDS || bus_levels <= 1 || gpu_speeds[speed].bus >= bus_levels) {
++		return 0;
++	}
++	uint32_t floor = MIN(gpu_bus_floor, bus_levels - 1);
++	return MAX(gpu_speeds[speed].bus, floor);
+ }
+ 
+ /*

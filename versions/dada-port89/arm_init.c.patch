@@ -1,0 +1,11 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -951,7 +951,7 @@
+ #if __arm64__
+ 	wfe_timeout_init();
+ 	pmap_clear_user_ttb();
+-	flush_mmu_tlb();
++	flush_core_tlb();
+ #endif
+ 
+ #ifdef  APPLETYPHOON

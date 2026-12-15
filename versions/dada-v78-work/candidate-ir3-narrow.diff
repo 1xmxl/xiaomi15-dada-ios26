@@ -1,0 +1,116 @@
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -2286,7 +2286,7 @@
+ 
+ /* scheduling: */
+ bool ir3_sched_add_deps(struct ir3 *ir);
+-int ir3_sched(struct ir3 *ir);
++int ir3_sched(struct ir3 *ir, bool prefer_freeing);
+ 
+ struct ir3_context;
+ bool ir3_postsched(struct ir3 *ir, struct ir3_shader_variant *v);
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -6066,7 +6066,7 @@
+    /* At this point, all the dead code should be long gone: */
+    assert(!IR3_PASS(ir, ir3_dce, so));
+ 
+-   ret = ir3_sched(ir);
++   ret = ir3_sched(ir, so->prefer_freeing);
+    if (ret) {
+       DBG("SCHED failed!");
+       goto out;
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -87,6 +87,7 @@
+ 
+    int remaining_kills;
+    int remaining_tex;
++   bool prefer_freeing;
+ 
+    bool error;
+ 
+@@ -741,6 +742,8 @@
+       return chosen;
+    }
+ 
++   if (ctx->prefer_freeing && defer && ctx->remaining_tex >= 32)
++      return NULL;
+    return choose_instr_inc(ctx, notes, defer, true);
+ }
+ 
+@@ -1246,11 +1249,12 @@
+ }
+ 
+ int
+-ir3_sched(struct ir3 *ir)
++ir3_sched(struct ir3 *ir, bool prefer_freeing)
+ {
+    struct ir3_sched_ctx *ctx = rzalloc(NULL, struct ir3_sched_ctx);
+ 
+    ctx->compiler = ir->compiler;
++   ctx->prefer_freeing = prefer_freeing;
+ 
+    foreach_block (block, &ir->block_list) {
+       foreach_instr (instr, &block->instr_list) {
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -630,6 +630,48 @@
+ 
+    if (needs_binning_variant(v) && !compile_variant(shader, v->binning))
+       goto fail;
++
++   /* Only reconsider spill-heavy, loop-free Adreno 830 compute shaders.
++    * Reuse the finalized NIR but build independent IR, RA and constants.
++    * Never let a candidate replace the ordinary cache entry on failure. */
++   const struct ir3_info *old = &v->info;
++   if (v->type == MESA_SHADER_COMPUTE && shader->compiler->dev_id &&
++       shader->compiler->dev_id->chip_id == 0x44050001ULL &&
++       !v->has_barrier && !old->loops && old->stp_count >= 128 &&
++       old->cov_count * 16u < old->instrs_count &&
++       old->ldp_count && old->instrs_count >= 512 && old->instrs_count < 16384) {
++      struct ir3_shader_variant *alt = alloc_variant(shader, key, NULL, mem_ctx);
++      if (alt) {
++         alt->prefer_freeing = true;
++         alt->disasm_info.write_disasm = write_disasm;
++         alt->cs.force_linear_dispatch = shader->cs.force_linear_dispatch;
++         alt->cs.round_robin_mode =
++            shader->nir->info.occupancy_bounded_workgroup_fairness;
++         for (unsigned j = 0; j < 3; ++j)
++            alt->local_size[j] = shader->nir->info.workgroup_size[j];
++         alt->local_size_variable = shader->nir->info.workgroup_size_variable;
++         ir3_const_state_mut(alt)->num_app_ubos = MAX2(1, shader->nir->info.num_ubos);
++         if (compile_variant(shader, alt)) {
++            const struct ir3_info *q = &alt->info;
++            if (!q->loops && !q->stp_count && !q->ldp_count &&
++                q->instrs_count * 100u <= old->instrs_count * 95u &&
++                q->sizedwords <= old->sizedwords && q->max_waves >= old->max_waves &&
++                q->subgroup_size == old->subgroup_size &&
++                q->double_threadsize == old->double_threadsize &&
++                q->sstall <= old->sstall && q->systall <= old->systall &&
++                alt->pvtmem_size <= v->pvtmem_size) {
++               if (v->disasm_info.nir) {
++                  ralloc_steal(alt, v->disasm_info.nir);
++                  alt->disasm_info.nir = v->disasm_info.nir;
++               }
++               struct ir3_shader_variant *discard = v;
++               v = alt;
++               alt = discard;
++            }
++         }
++         ralloc_free(alt);
++      }
++   }
+ 
+    ir3_disk_cache_store(shader, v);
+ 
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -676,6 +676,7 @@
+    void *constant_data;
+ 
+    struct ir3_disasm_info disasm_info;
++   bool prefer_freeing; /* per variant, not serialized */
+ 
+    /*
+     * Below here is serialized when written to disk cache:

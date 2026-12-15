@@ -1,0 +1,2 @@
+PASS V97e omitted READ_DATA; V97f 4096 payload splits byte-identical to K90 for HELLO/READ_DATA/END/DONE, 4096 abandoned transfers restarted, 10 invalid sequences rejected
+PASS V97e omitted READ_DATA; V97f 4096 payload splits byte-identical to K90 for HELLO/READ_DATA/END/DONE, 4096 abandoned transfers restarted, 10 invalid sequences rejected

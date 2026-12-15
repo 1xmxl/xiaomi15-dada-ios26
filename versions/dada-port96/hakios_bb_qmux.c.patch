@@ -1,0 +1,42 @@
+--- a/hakios_bb_qmux.c
++++ b/hakios_bb_qmux.c
+@@ -2899,6 +2899,8 @@
+ 		cid = (cid % 254U) + 1U;
+ 		if (qmux_client_find(q, channel, service, cid) < 0) {
+ 			q->last_cid[channel][service] = (uint8_t)cid;
++			if (!++q->next_generation) ++q->next_generation;
++			q->generation[slot] = q->next_generation;
+ 			q->clients[slot].used = 1U;
+ 			q->clients[slot].channel = (uint8_t)channel;
+ 			q->clients[slot].service = (uint8_t)service;
+@@ -4825,11 +4827,30 @@
+ 			qmux_wds_msgid_map_record(q, (uint32_t)slot, cid, txn, msg_id, override_msg);
+ 		}
+ 	}
++	r.owner_slot = (uint32_t)slot;
++	r.owner_generation = q->generation[slot];
+ 	r.action = HAKIOS_BB_ACT_TO_MODEM;
+ 	r.node = srv->node;
+ 	r.port = srv->port;
+ 	r.modem_len = clean_len;
+ 	return r;
++}
++
++/* K90 queued-client lifetime check adapted to the existing pooled NAS transport.
++ * The MPSS pump owns server events. Called under the same lock as QMUX dispatch. */
++bool
++hakios_bb_qmux_current96(const struct hakios_bb_qmux *q, uint32_t slot,
++    uint64_t generation, uint32_t node, uint32_t port)
++{
++	if (!q || !generation || slot >= HAKIOS_BB_NAS_POOL_SLOT_BASE ||
++	    !q->clients[slot].used || q->clients[slot].release_pending ||
++	    q->generation[slot] != generation || node != 0 || !port) return false;
++	for (uint32_t i=0; i<HAKIOS_BB_MAX_SERVERS; i++) {
++		const struct hakios_bb_qmi_server *s = &q->servers[i];
++		if (s->present && s->service == q->clients[slot].service &&
++		    s->node == node && s->port == port) return true;
++	}
++	return false;
+ }
+ 
+ /* ---- Main modem -> host QRTR ingress ---- */

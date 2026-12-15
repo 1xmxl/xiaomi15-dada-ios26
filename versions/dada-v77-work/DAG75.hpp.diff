@@ -1,0 +1,111 @@
+--- a/DAG75.hpp
++++ b/DAG75.hpp
+@@ -4,6 +4,8 @@
+ #include <cstring>
+ #include <string>
+ #include <vector>
++#include <string_view>
++#include <unordered_map>
+ 
+ namespace dag75 {
+ struct Constant {
+@@ -51,46 +53,71 @@
+  }
+  return false;
+ }
+-inline bool find(const uint8_t *file,size_t n,const char *name,Input &out) {
+- if(!file || !name || !*name || n<88 || memcmp(file,"MTLB",4))return false;
+- const uint64_t list=get<uint64_t>(file+24),pub=get<uint64_t>(file+40),pn=get<uint64_t>(file+48);
+- const uint64_t code=get<uint64_t>(file+72),cn=get<uint64_t>(file+80);
+- if(list>n-4 || pub>n || pn>n-pub || code>n || cn>n-code)return false;
+- const uint32_t entries=get<uint32_t>(file+list);
+- const size_t len=strlen(name);
+- size_t at=list+4;
+- for(uint32_t j=0;j<entries;++j) {
++// Request-local lazy index. Each visited list entry is decoded once.
++// Views refer to bytes held by the caller for the complete request.
++class Directory {
++ struct Row { uint64_t meta,code,size; const uint8_t *hash; };
++ const uint8_t *file=nullptr;
++ size_t n=0,at=0;
++ uint64_t pub=0,pn=0,code=0,cn=0;
++ uint32_t left=0;
++ std::unordered_map<std::string_view,Row> rows;
++ bool open(const uint8_t *p,size_t size) {
++  if(!p||size<88||memcmp(p,"MTLB",4))return false;
++  const uint64_t list=get<uint64_t>(p+24);
++  pub=get<uint64_t>(p+40);pn=get<uint64_t>(p+48);
++  code=get<uint64_t>(p+72);cn=get<uint64_t>(p+80);
++  if(list>size-4||pub>size||pn>size-pub||code>size||cn>size-code)return false;
++  left=get<uint32_t>(p+list);at=list+4;file=p;n=size;
++  return true;
++ }
++ bool step(std::string_view &name,Row &r) {
+   if(n-at<4)return false;
+   const size_t size=get<uint32_t>(file+at);
+-  if(size<8 || size>n-at)return false;
++  if(size<8||size>n-at)return false;
+   const size_t end=at+size;
+-  uint64_t po=UINT64_MAX,co=UINT64_MAX,sz=0;
+-  const uint8_t *hash=nullptr;
+-  bool wanted=false,ended=false;
+   for(size_t t=at+4;end-t>=4;) {
+    const auto *tag=file+t;
+-   if(!memcmp(tag,"ENDT",4)){ended=true;break;}
++   if(!memcmp(tag,"ENDT",4)){at=end;--left;return true;}
+    if(end-t<6)return false;
+-   size_t m=get<uint16_t>(tag+4);t+=6;
++   const size_t m=get<uint16_t>(tag+4);t+=6;
+    if(m>end-t)return false;
+    const auto *v=file+t;
+-   if(!memcmp(tag,"NAME",4))wanted=m==len+1 && !memcmp(v,name,len+1);
+-   else if(!memcmp(tag,"OFFT",4) && m==24){po=get<uint64_t>(v);co=get<uint64_t>(v+16);}
+-   else if(!memcmp(tag,"MDSZ",4) && m==8)sz=get<uint64_t>(v);
+-   else if(!memcmp(tag,"HASH",4) && m==32)hash=v;
++   if(!memcmp(tag,"NAME",4))name=m>1 && !v[m-1] ? std::string_view((const char*)v,m-1) : std::string_view();
++   else if(!memcmp(tag,"OFFT",4)&&m==24){r.meta=get<uint64_t>(v);r.code=get<uint64_t>(v+16);}
++   else if(!memcmp(tag,"MDSZ",4)&&m==8)r.size=get<uint64_t>(v);
++   else if(!memcmp(tag,"HASH",4)&&m==32)r.hash=v;
+    t+=m;
+   }
+-  if(!ended)return false;
+-  if(wanted) {
+-   if(co>cn || !sz || sz>cn-co || sz>UINT32_MAX || po>pn)return false;
+-   Input tmp;tmp.code=file+code+co;tmp.size=(uint32_t)sz;tmp.hash=hash;
+-   if(pn && !metadata(file+pub+po,pn-po,tmp))return false;
+-   out=std::move(tmp);
+-   return true;
++  return false;
++ }
++ bool decode(const Row &r,Input &out) const {
++  if(r.code>cn||!r.size||r.size>cn-r.code||r.size>UINT32_MAX||r.meta>pn)return false;
++  Input tmp;tmp.code=file+code+r.code;tmp.size=(uint32_t)r.size;tmp.hash=r.hash;
++  if(pn&&!metadata(file+pub+r.meta,pn-r.meta,tmp))return false;
++  out=std::move(tmp);return true;
++ }
++public:
++ size_t indexed() const{return rows.size();}
++ bool lookup(const uint8_t *p,size_t size,const char *want,Input &out) {
++  if(!want||!*want)return false;
++  if(!file&&!open(p,size))return false;
++  if(file!=p||n!=size)return false;
++  const std::string_view key(want);
++  const auto it=rows.find(key);
++  if(it!=rows.end())return decode(it->second,out);
++  while(left) {
++   Row r{UINT64_MAX,UINT64_MAX,0,nullptr};std::string_view name;
++   if(!step(name,r)){left=0;return false;}
++   if(name.empty())continue;
++   const auto pos=rows.emplace(name,r);
++   if(name==key)return decode(pos.first->second,out);
+   }
+-  at=end;
++  return false;
+  }
+- return false;
++};
++inline bool find(const uint8_t *p,size_t size,const char *name,Input &out) {
++ Directory d;return d.lookup(p,size,name,out);
+ }
+ inline void word(std::vector<uint8_t> &dst,uint32_t value) {
+  const auto *p=(const uint8_t *)&value;dst.insert(dst.end(),p,p+4);

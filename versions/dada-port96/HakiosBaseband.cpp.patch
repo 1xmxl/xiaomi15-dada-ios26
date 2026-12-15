@@ -1,0 +1,55 @@
+--- a/HakiosBaseband.cpp
++++ b/HakiosBaseband.cpp
+@@ -195,6 +195,8 @@
+  *   - D2-2: FIFO TX ring front-requeue + bounded EAGAIN retry/timeout guard.
+  */
+ struct bb_tx_item {
++	uint64_t generation;
++	uint32_t slot;
+ 	uint32_t local_port;
+ 	uint32_t dst_node;
+ 	uint32_t dst_port;
+@@ -1186,7 +1188,7 @@
+ }
+ 
+ static bool
+-bb_queue_tx_owned_locked(uint32_t local_port, uint32_t dst_node, uint32_t dst_port,
++bb_queue_tx_owned_locked(uint32_t slot, uint64_t generation, uint32_t local_port, uint32_t dst_node, uint32_t dst_port,
+     uint8_t *buf, uint32_t len)
+ {
+ 	if (g_bb == nullptr || buf == nullptr || len == 0U || len > HAKIOS_BB_IO_FRAME_MAX) {
+@@ -1197,6 +1199,11 @@
+ 		return false;
+ 	}
+ 	uint32_t tail = (g_bb->tx_head + g_bb->tx_count) % HAKIOS_BB_TX_QUEUE_CAP;
++	if (!hakios_bb_qmux_current96(&g_bb->qmux,slot,generation,dst_node,dst_port)) {
++		g_bb->tx_dropped++; return false;
++	}
++	g_bb->txq[tail].generation = generation;
++	g_bb->txq[tail].slot = slot;
+ 	g_bb->txq[tail].local_port = local_port;
+ 	g_bb->txq[tail].dst_node = dst_node;
+ 	g_bb->txq[tail].dst_port = dst_port;
+@@ -1669,7 +1676,7 @@
+ 			if (want_modem) {
+ 				if (mbuf == nullptr) {
+ 					g_bb->tx_dropped++;
+-				} else if (bb_queue_tx_owned_locked(r.local_port, r.node, r.port,
++				} else if (bb_queue_tx_owned_locked(r.owner_slot, r.owner_generation, r.local_port, r.node, r.port,
+ 				    mbuf, r.modem_len)) {
+ 					mbuf = nullptr;
+ 					queued_modem = true;
+@@ -3523,7 +3530,12 @@
+ 		if (batch[i].data == nullptr) {
+ 			continue;
+ 		}
+-		if (tx_fn == nullptr) {
++		IOLockLock(g_bb->lock);
++		bool current96 = tx_fn && tx_fn == g_bb->tx_fn && tctx == g_bb->transport_ctx &&
++		    hakios_bb_qmux_current96(&g_bb->qmux, batch[i].slot, batch[i].generation,
++		        batch[i].dst_node,batch[i].dst_port);
++		IOLockUnlock(g_bb->lock);
++		if (!current96) {
+ 			IOFreeData(batch[i].data, batch[i].len);
+ 			batch[i].data = nullptr;
+ 			dropped++;

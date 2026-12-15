@@ -1,0 +1,13 @@
+--- a/hakios_nx789j_modem.c
++++ b/hakios_nx789j_modem.c
+@@ -13662,8 +13662,10 @@
+ d96j_lookup(void)
+ {
+ 	static const char dir[] = "/private/preboot/726564776F6F640000000000000000000000000000000000000000000000000000000000000000000000000000000000/usr/local/standalone/firmware/Baseband/Mav25";
++	int real = d96j_path("/redwood/726564776F6F640000000000000000000000000000000000000000000000000000000000000000000000000000000000/usr/local/standalone/firmware/Baseband/Mav25");
+ 	int pre = d96j_path("/private/preboot");
+ 	int fw = pre == 0 ? d96j_path(dir) : -1;
++	say("D97c source=%d via_link=%d\n", real, fw);
+ 	say("D96j paths preboot=%d firmware=%d\n", pre, fw);
+ }
+ 

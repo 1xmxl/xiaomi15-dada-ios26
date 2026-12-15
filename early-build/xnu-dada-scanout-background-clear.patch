@@ -1,0 +1,12 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -1055,7 +1055,8 @@
+ 		fSwapsWaiting--;
+ 		IOLockWakeup(fSwapLock, &fSwapsWaiting, true);
+ 		IOLockUnlock(fSwapLock);
+-		MiniIOSurfaceClearKept();               /* (the next frame is some milliseconds away) */
++		/* The surface cache has its own delayed clearing worker, and allocation
++		 * still zeroes dirty entries before reusing them. Keep both paths. */
+ 	}
+ }
+ 

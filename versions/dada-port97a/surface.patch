@@ -1,0 +1,20 @@
+--- a/MiniIOSurface.cpp
++++ b/MiniIOSurface.cpp
+@@ -784,6 +784,9 @@
+ 		s->release(); *error = kIOReturnNoMemory; return NULL;
+ 	}
+ 	s->kbase = (uint8_t *) s->memory->getBytesNoCopy();
++	/* The snapshot and the published surface start at the same generation.
++	 * The producer can reuse its scratch pixels before the first GPU import. */
++	s->shared()->seed = 1;
+ 	s->values = OSDictionary::withCapacity(4);
+ 	if (useSplashZc) {
+ 		s->splashPa = splashPa; s->splashBytes = splashCap; s->splashSlot = splashSlot; s->kpixels = splashKva;
+@@ -872,7 +875,6 @@
+ 
+ 	struct minisurf_shared * sh = s->shared();
+ 	sh->registryID = 0x100000000ULL + sid;
+-	sh->seed = 1;
+ 	sh->valuesSeed = 1;
+ 	sh->pixelSizeCasting = (uint8_t) dictNumber(props, "IOSurfacePixelSizeCastingAllowed", 1);
+ 	sh->displayable = 1;

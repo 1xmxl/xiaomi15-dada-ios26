@@ -1,0 +1,182 @@
+--- a/hakios_dada_dpu.c
++++ b/hakios_dada_dpu.c
+@@ -100,6 +100,11 @@
+ 	bool splash_nc_armed, zc_nc_warned;
+ 	uint64_t shows, waits_long, zc_shows;
+ 	bool sample_latch;
++	/* Driver and IOSurface claims use the same atomic mask. Only the presenter
++	 * or its ordered latch worker updates driver_slots. */
++	uint32_t driver_slots, frame_before;
++	bool moving[3], track_frame;
++	uint64_t repeat, guards, guard_expired, busy_panel;
+ 	bool pending;                   /* a flip kicked and not yet seen taken (dadascan_async) */
+ } sc;
+ 
+@@ -229,6 +234,7 @@
+ 		uint32_t frame = dpu(i + 0xac), line = dpu(i + 0xb0);
+ 
+ 		IOSleep(20);
++		sc.moving[n] = frame != dpu(i + INTF_FRAME_COUNT);
+ 		say("intf%u: timing engine %08x config %08x frame %u line %u; again in 20 ms: frame %u\n", n, dpu(i + 0x0),
+ 		    dpu(i + 0x4), frame, line, dpu(i + 0xac));
+ 	}
+@@ -258,6 +264,17 @@
+ 	return (dpu(CTL(sc.ctl) + CTL_FLUSH) & sc.flush) == 0;
+ }
+ 
++/* Atomically exclude new surface imports while copying or scanning a driver-owned slot. */
++static bool
++reserve_driver_slot(unsigned slot)
++{
++	uint32_t bit = 1u << slot;
++	if (sc.driver_slots & bit) return true;
++	if (__atomic_fetch_or(&sc.zc_claimed, bit, __ATOMIC_ACQ_REL) & bit) return false;
++	sc.driver_slots |= bit;
++	return true;
++}
++
+ /* A timeout never releases the previous scanout buffer for reuse. */
+ static bool
+ await_scanout_flush(uint32_t limit_us)
+@@ -272,7 +289,29 @@
+ 		}
+ 		return false;
+ 	}
++	if (sc.track_frame && dpu(INTF(sc.intf) + INTF_FRAME_COUNT) == sc.frame_before) {
++		/* On an early CTL acknowledgement, give a running DSI counter time
++		 * to cross the refresh edge. Some command-mode panels stop the counter
++		 * at idle. In that case retain the existing CTL contract and log it. */
++		sc.guards++;
++		for (uint32_t n = 0; n < 3; n++) {
++			IOSleep(1);
++			if (dpu(INTF(sc.intf) + INTF_FRAME_COUNT) != sc.frame_before) break;
++		}
++		if (dpu(INTF(sc.intf) + INTF_FRAME_COUNT) == sc.frame_before) {
++			sc.guard_expired++;
++			if (sc.guard_expired <= 4 || sc.guard_expired % 64 == 0)
++				say("v74 sameframe count=%llu before=%u slot=%d\n", sc.guard_expired, sc.frame_before, sc.shown);
++		}
++	}
++	sc.track_frame = false;
+ 	sc.pending = false;
++	if (sc.driver_slots) {
++		const uint32_t keep = 1u << (sc.on_panel ? 2u : (uint32_t)sc.shown);
++		const uint32_t retire = sc.driver_slots & ~keep;
++		sc.driver_slots &= keep;
++		if (retire) __atomic_fetch_and(&sc.zc_claimed, ~retire, __ATOMIC_RELEASE);
++	}
+ 	if (sc.sample_latch) {
+ 		uint64_t now, elapsed;
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+@@ -305,7 +344,7 @@
+ 		}
+ 	}
+ 	kick();
+-	sc.on_panel = true;
++	__atomic_store_n(&sc.on_panel, true, __ATOMIC_RELEASE);
+ }
+ 
+ int hakios_dada_scanout_init(uint64_t fb, uint32_t panel_w, uint32_t panel_h, uint32_t row_bytes, uint32_t frame_bytes);
+@@ -421,7 +460,9 @@
+ 	say("ctl%u drives pipes %#x (flush %#x%s); buffers of %u bytes at %#x and %#x\n", sc.ctl, sc.pipes, sc.flush,
+ 	    sc.need_start ? ", a start each" : "", sc.buffer_bytes, sc.buffer_pa[0], sc.buffer_pa[1]);
+ 	sc.shown = -1;
+-	sc.on_panel = true;
++	__atomic_store_n(&sc.on_panel, true, __ATOMIC_RELEASE);
++	/* Keep the boot framebuffer reserved through the first flip, too. */
++	if (sc.zc_slots == 3 && !reserve_driver_slot(2)) return -1;
+ 	sc.ready = true;
+ 	return 0;
+ }
+@@ -433,8 +474,7 @@
+ {
+ 	int next = sc.shown == 0 ? 1 : 0;
+ 	if (!sc.ready || bytes > sc.buffer_bytes) return NULL;
+-	if ((__atomic_load_n(&sc.zc_claimed, __ATOMIC_ACQUIRE) & (1u << (uint32_t)next)) != 0u) return NULL;
+-	if (!await_scanout_flush(40000)) return NULL;
++	if (!await_scanout_flush(40000) || !reserve_driver_slot((unsigned)next)) return NULL;
+ 	return sc.buffer[next];
+ }
+ 
+@@ -508,6 +548,7 @@
+ 	uint32_t dy = h < sc.panel_h ? (sc.panel_h - h) / 2 : 0;
+ 	if (!sc.ready || slot < 0 || (uint32_t)slot >= sc.zc_slots || sc.buffer[slot] == NULL || cx < 0) return false;
+ 	if (!await_scanout_flush(20000)) return false;
++	if (slot == sc.shown && !sc.on_panel) sc.repeat++;
+ 	__builtin_arm_dsb(0xf);
+ 	for (unsigned p = 0; p < PIPES; p++) {
+ 		vm_offset_t b = sc.mdss + MDP + sspp[p].base;
+@@ -523,11 +564,19 @@
+ 		wr(b + SSPP_OUT_SIZE, rows << 16 | sw);
+ 		wr(b + SSPP_OUT_XY, oy << 16 | ox);
+ 	}
++	sc.track_frame = sc.intf != 0 && sc.moving[sc.intf];
++	if (sc.track_frame) sc.frame_before = dpu(INTF(sc.intf) + INTF_FRAME_COUNT);
+ 	kick();
+ 	sc.stride = stride; sc.w = w; sc.h = h;
+ 	__atomic_store_n(&sc.on_panel, false, __ATOMIC_RELEASE);
+ 	__atomic_store_n(&sc.shown, slot, __ATOMIC_RELEASE);
+ 	sc.shows++; sc.zc_shows++; sc.pending = true;
++	if (sc.zc_shows % 600 == 1) {
++		uint64_t now;
++		absolutetime_to_nanoseconds(mach_absolute_time(), &now);
++		say("v74 scan us=%llu flips=%llu repeat=%llu guards=%llu expired=%llu timeout=%llu panel_busy=%llu tracking=%u\n",
++		    now / 1000, sc.zc_shows, sc.repeat, sc.guards, sc.guard_expired, sc.waits_long, sc.busy_panel, (unsigned)sc.track_frame);
++	}
+ 	if (sc.shows % 1024 == 1) say("%llu frames flipped (%llu zero-copy, %llu not taken within 40 ms)\n", sc.shows, sc.zc_shows, sc.waits_long);
+ 	return true;
+ }
+@@ -574,7 +623,7 @@
+ 		sc.programmed_at = mach_absolute_time();
+ 	}
+ 	kick();
+-	sc.on_panel = false;
++	__atomic_store_n(&sc.on_panel, false, __ATOMIC_RELEASE);
+ 	sc.shown = next;
+ 	sc.stride = stride;
+ 	sc.w = w;
+@@ -597,13 +646,20 @@
+ 
+ /* The boot framebuffer again, as the loader set the pipes up (for the CPU's own drawing). */
+ bool hakios_dada_scanout_panel(void);
+-bool
+-hakios_dada_scanout_panel(void)
++static bool
++return_to_panel(bool ending)
+ {
+ 	if (!sc.ready) {
+ 		return true;
+ 	}
+ 	if (!await_scanout_flush(20000)) {
++		return false;
++	}
++	/* Slot 2 aliases the boot framebuffer. Normal fallback may never write
++	 * through a live IOSurface. The loader handoff runs after rendering stops. */
++	if (!ending && sc.zc_slots == 3 && !reserve_driver_slot(2)) {
++		if (++sc.busy_panel <= 4 || sc.busy_panel % 64 == 0)
++			say("v74 panel busy=%llu slot=%d\n", sc.busy_panel, sc.shown);
+ 		return false;
+ 	}
+ 	if (!sc.on_panel) {
+@@ -612,6 +668,12 @@
+ 		sc.pending = true;
+ 	}
+ 	return await_scanout_flush(40000);
++}
++
++bool
++hakios_dada_scanout_panel(void)
++{
++	return return_to_panel(false);
+ }
+ 
+ /*
+@@ -641,7 +703,7 @@
+ 			}
+ 		}
+ 	}
+-	if (hakios_dada_scanout_panel()) {
++	if (return_to_panel(true)) {
+ 		say("the run ends: the picture is in the framebuffer again, the pipes on it (%llu frames flipped)\n", sc.shows);
+ 	} else {
+ 		say("the run ends: the display has not confirmed the switch to the boot framebuffer\n");

@@ -1,0 +1,204 @@
+--- a/bcopy.s
++++ b/bcopy.s
+@@ -143,25 +143,32 @@
+ 	subs    x2,      x2, #64
+ 	b.ls    L_forwardCleanup
+ 
++// Bias the residual by 32. Two 32-byte steps per branch. Keep the same non-temporal access widths.
++	subs x2, x2, #32
++	b.ls L_forwardCopyLoopTail
+ L_forwardCopyLoop:
+-//	Main copy loop:
+-//
+-//		1. store the 32 bytes loaded in the previous loop iteration
+-//		2. advance the destination pointer
+-//		3. load the next 32 bytes
+-//		4. advance the source pointer
+-//		5. subtract 32 from the length
+-//
+-//	The loop is terminated when 32 or fewer bytes remain to be loaded.  Those
+-//	trailing 1-32 bytes will be copied in the loop cleanup.
++	stnp x8, x9, [x3, #0]
++	stnp x10, x11, [x3, #16]
++	ldnp x12, x13, [x1, #0]
++	ldnp x14, x15, [x1, #16]
++	ldnp x8, x9, [x1, #32]
++	ldnp x10, x11, [x1, #48]
++	stnp x12, x13, [x3, #32]
++	stnp x14, x15, [x3, #48]
++	add x1, x1, #64
++	add x3, x3, #64
++	subs x2, x2, #64
++	b.hi L_forwardCopyLoop
++	adds x2, x2, #32
++	b.le L_forwardCleanup
++	sub x2, x2, #32
++L_forwardCopyLoopTail:
+ 	stnp    x8, x9, [x3]
+ 	stnp    x10,x11,[x3, #16]
+ 	add     x3,      x3, #32
+ 	ldnp    x8, x9, [x1]
+ 	ldnp    x10,x11,[x1, #16]
+ 	add     x1,      x1, #32
+-	subs    x2,      x2, #32
+-	b.hi    L_forwardCopyLoop
+ 
+ L_forwardCleanup:
+ //	There are 32 bytes in x8-x11 that were loaded in the previous loop
+@@ -186,25 +193,46 @@
+  *  forward small copy                                                       *
+  *****************************************************************************/
+ 
+-//	Copy one quadword at a time until less than 8 bytes remain to be copied.
+-//	At the point of entry to L_forwardSmallCopy, the "calling convention"
+-//	is as follows:
+-//
+-//	  x0     pointer to first byte of destination
+-//	  x1     pointer to first byte of source
+-//	  x2     length of buffers
+-//	  x3     pointer to first byte of destination
+-0:	ldr     x6,     [x1],#8
+-	str     x6,     [x3],#8
+ L_forwardSmallCopy:
+-	subs    x2,      x2, #8
+-	b.cs    0b
+-	adds    x2,      x2, #8
+-	b.eq    2f
+-1:	ldrb    w6,     [x1],#1
+-	strb    w6,     [x3],#1
+-	subs    x2,      x2, #1
+-	b.ne    1b
++	cmp x2, #8
++	b.lo L_forwardSmallCopyBytes
++	tbz x2, #5, L_forwardSmallCopy5
++	ldp x10, x11, [x1, #16]
++	ldp x8, x9, [x1], #32
++	stp x10, x11, [x3, #16]
++	stp x8, x9, [x3], #32
++L_forwardSmallCopy5:
++	tbz x2, #4, L_forwardSmallCopy4
++	ldp x8, x9, [x1], #16
++	stp x8, x9, [x3], #16
++L_forwardSmallCopy4:
++	tbz x2, #3, L_forwardSmallCopy3
++	ldr x8, [x1], #8
++	str x8, [x3], #8
++L_forwardSmallCopy3:
++	tst x2, #7
++	b.eq 2f
++L_forwardSmallCopyBytes:
++	tbz x2, #2, L_forwardSmallCopy2
++	ldrb w11, [x1, #3]
++	ldrb w10, [x1, #2]
++	ldrb w9, [x1, #1]
++	ldrb w8, [x1], #4
++	strb w11, [x3, #3]
++	strb w10, [x3, #2]
++	strb w9, [x3, #1]
++	strb w8, [x3], #4
++L_forwardSmallCopy2:
++	tbz x2, #1, L_forwardSmallCopy1
++	ldrb w9, [x1, #1]
++	ldrb w8, [x1], #2
++	strb w9, [x3, #1]
++	strb w8, [x3], #2
++L_forwardSmallCopy1:
++	tbz x2, #0, L_forwardSmallCopy0
++	ldrb w8, [x1], #1
++	strb w8, [x3], #1
++L_forwardSmallCopy0:
+ 2:	POP_FRAME
+ 	ARM64_STACK_EPILOG _memcpy
+ 
+@@ -254,15 +282,32 @@
+ 	subs    x2,      x2, #64
+ 	b.ls    L_reverseCleanup
+ 
++// Bias the residual by 32. Two 32-byte steps per branch. Keep the same non-temporal access widths.
++	subs x2, x2, #32
++	b.ls L_reverseCopyLoopTail
+ L_reverseCopyLoop:
++	stnp x8, x9, [x3, #-16]
++	stnp x10, x11, [x3, #-32]
++	ldnp x12, x13, [x1, #-16]
++	ldnp x14, x15, [x1, #-32]
++	ldnp x8, x9, [x1, #-48]
++	ldnp x10, x11, [x1, #-64]
++	stnp x12, x13, [x3, #-48]
++	stnp x14, x15, [x3, #-64]
++	sub x1, x1, #64
++	sub x3, x3, #64
++	subs x2, x2, #64
++	b.hi L_reverseCopyLoop
++	adds x2, x2, #32
++	b.le L_reverseCleanup
++	sub x2, x2, #32
++L_reverseCopyLoopTail:
+ 	stnp    x8, x9, [x3, #-16]
+ 	stnp    x10,x11,[x3, #-32]
+ 	sub     x3,      x3, #32
+ 	ldnp    x8, x9, [x1, #-16]
+ 	ldnp    x10,x11,[x1, #-32]
+ 	sub     x1,      x1, #32
+-	subs    x2,      x2, #32
+-	b.hi    L_reverseCopyLoop
+ 
+ L_reverseCleanup:
+ 	sub     x1,      x1, x2
+@@ -279,17 +324,46 @@
+  *  reverse small copy                                                       *
+  *****************************************************************************/
+ 
+-0:	ldr     x6,     [x1,#-8]!
+-	str     x6,     [x4,#-8]!
+ L_reverseSmallCopy:
+-	subs    x2,      x2, #8
+-	b.cs    0b
+-	adds    x2,      x2, #8
+-	b.eq    2f
+-1:	ldrb    w6,     [x1,#-1]!
+-	strb    w6,     [x4,#-1]!
+-	subs    x2,      x2, #1
+-	b.ne    1b
++	cmp x2, #8
++	b.lo L_reverseSmallCopyBytes
++	tbz x2, #5, L_reverseSmallCopy5
++	ldp x10, x11, [x1, #-16]
++	ldp x8, x9, [x1, #-32]!
++	stp x10, x11, [x4, #-16]
++	stp x8, x9, [x4, #-32]!
++L_reverseSmallCopy5:
++	tbz x2, #4, L_reverseSmallCopy4
++	ldp x8, x9, [x1, #-16]!
++	stp x8, x9, [x4, #-16]!
++L_reverseSmallCopy4:
++	tbz x2, #3, L_reverseSmallCopy3
++	ldr x8, [x1, #-8]!
++	str x8, [x4, #-8]!
++L_reverseSmallCopy3:
++	tst x2, #7
++	b.eq 2f
++L_reverseSmallCopyBytes:
++	tbz x2, #2, L_reverseSmallCopy2
++	ldrb w11, [x1, #-3]
++	ldrb w10, [x1, #-2]
++	ldrb w9, [x1, #-1]
++	ldrb w8, [x1, #-4]!
++	strb w11, [x4, #-3]
++	strb w10, [x4, #-2]
++	strb w9, [x4, #-1]
++	strb w8, [x4, #-4]!
++L_reverseSmallCopy2:
++	tbz x2, #1, L_reverseSmallCopy1
++	ldrb w9, [x1, #-1]
++	ldrb w8, [x1, #-2]!
++	strb w9, [x4, #-1]
++	strb w8, [x4, #-2]!
++L_reverseSmallCopy1:
++	tbz x2, #0, L_reverseSmallCopy0
++	ldrb w8, [x1, #-1]!
++	strb w8, [x4, #-1]!
++L_reverseSmallCopy0:
+ 2:	POP_FRAME
+ 	ARM64_STACK_EPILOG _memcpy
+ 

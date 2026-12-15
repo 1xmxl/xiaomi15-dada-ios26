@@ -1,0 +1,37 @@
+--- a/src/freedreno/vulkan/tu_knl_darwin_redwood.h
++++ b/src/freedreno/vulkan/tu_knl_darwin_redwood.h
+@@ -217,6 +217,14 @@
+ }
+ 
+ static kern_return_t rw_call_inner(uint32_t method, const void *in, size_t in_size, void *out, size_t out_size);
++
++/* The diagnostic build can collect timing. Production calls should never
++ * serialize on a statistics lock that is held during console I/O. */
++#ifndef DADA_TURNIP_RW_TIMING
++#define DADA_TURNIP_RW_TIMING 0
++#endif
++
++#if DADA_TURNIP_RW_TIMING
+ /* dada: how long each kind of call into the kernel takes (all but fence waits), on the console every 10 s: g2k7's render server took
+  * 5.3 ms a texture on the phone, 0.002 to 0.06 ms on the Mac */
+ static void
+@@ -256,13 +264,19 @@
+    pthread_mutex_unlock(&lock);
+ }
+ 
++#endif
++
+ static kern_return_t
+ rw_call(uint32_t method, const void *in, size_t in_size, void *out, size_t out_size)
+ {
++#if DADA_TURNIP_RW_TIMING
+    uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++#endif
+    kern_return_t kr = rw_call_inner(method, in, in_size, out, out_size);
++#if DADA_TURNIP_RW_TIMING
+    if (method != NativeAdrenoMethodWaitFence)
+       rw_time(method, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started);
++#endif
+    if (method == NativeAdrenoMethodBoAlloc || method == NativeAdrenoMethodBoImport)
+       rw_census();
+    if (kr == KERN_SUCCESS || (method == NativeAdrenoMethodWaitFence && kr == kIOReturnTimeout))

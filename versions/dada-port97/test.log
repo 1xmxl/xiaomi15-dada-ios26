@@ -1,0 +1,8 @@
+PASS Xiaomi MCA raw 40/41, partial failure, thermal L1 and L3
+PASS mock persistent LPM -> online -> slot 1, DPM wait, restricted and PIN stops, no retry
+PASS interaction, busy, wake, touch, DMS, UIM, 50000 synthetic records, QRTR
+PASS Xiaomi MCA raw 40/41, partial failure, thermal L1 and L3
+PASS mock persistent LPM -> online -> slot 1, DPM wait, restricted and PIN stops, no retry
+PASS interaction, busy, wake, touch, DMS, UIM, 50000 synthetic records, QRTR
+PASS SCMI 64 level inverse, bad replies, TSENS 200ms, 1000000 steps
+PASS SCMI 64 level inverse, bad replies, TSENS 200ms, 1000000 steps

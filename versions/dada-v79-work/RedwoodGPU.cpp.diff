@@ -1,0 +1,118 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -516,6 +516,42 @@
+ 	return true;
+ }
+ 
++/* GPU submit holds gGPULock, then each named splash gate in ascending
++ * order from before the doorbell through fence publication. A presenter
++ * takes just one gate, never blocks, and only runs bounded mask + MMIO.
++ * Allocation failure uses the already-held GPU mutex on both paths. */
++static IOLock *gSplashGate[3];
++static inline unsigned splashIndex(const MiniIOSurface *surface)
++{
++	return (unsigned)surface->splashSlot % 3u;
++}
++static inline void splashGates(uint32_t mask, bool enter)
++{
++	for (unsigned n = 0; n < 3; ++n) {
++		unsigned i = enter ? n : 2u - n;
++		if ((mask & (1u << i)) && gSplashGate[i]) {
++			if (enter) IOLockLock(gSplashGate[i]);
++			else IOLockUnlock(gSplashGate[i]);
++		}
++	}
++}
++
++IOLock *MiniIOSurfaceBeginPresent(MiniIOSurface *s, uint32_t prepared, bool *changed);
++IOLock *
++MiniIOSurfaceBeginPresent(MiniIOSurface *s, uint32_t prepared, bool *changed)
++{
++	IOLock *gate = gSplashGate[splashIndex(s)];
++	if (gate == NULL) gate = gGPULock;
++	*changed = false;
++	if (!gate || !IOLockTryLock(gate)) return NULL;
++	if (__atomic_load_n(&s->drawn, __ATOMIC_ACQUIRE) != prepared) {
++		*changed = true;
++		IOLockUnlock(gate);
++		return NULL;
++	}
++	return gate;
++}
++
+ static uint32_t displayRechecks, displayRejected;
+ bool
+ MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
+@@ -840,6 +876,7 @@
+ 	hakios_cputop_start();                         /* (boot-arg cputop=S: who the CPUs work for; bsd/dev/hakios_cputop.c) */
+ 	gGPUFairMs = MIN(gGPUFairMs, 500u);             /* (a wait of a second is taken for a GPU that has stopped: gpuWait) */
+ 	gGPULock = IOLockAlloc();
++	for (unsigned i = 0; i < 3; ++i) gSplashGate[i] = IOLockAlloc();
+ 	{
+ 		uint32_t megabytes = 0;
+ 
+@@ -2119,6 +2156,8 @@
+ 	uint64_t addresses[GPU_SUBMIT_CMDS];
+ 	uint32_t words[GPU_SUBMIT_CMDS], count = 0;
+ 	uint64_t began, nanos, again;
++	uint32_t splashMask = 0;
++	bool validated = false;
+ 	static uint64_t pushInterval, reportInterval;
+ 	IOReturn ret = kIOReturnBadArgument;
+ 
+@@ -2146,8 +2185,8 @@
+ 		gGPUFairWaits++;
+ 		gGPUFairWaited += mach_absolute_time() - waited;
+ 	}
+-	if (gGPURingSyncMs != 0 && fSurfaceCount != 0 && dada_gpu_rings() &&
+-	    (ret = waitProducer(bos, request->nr_bos)) != kIOReturnSuccess) {
++	validated = gGPURingSyncMs != 0 && fSurfaceCount != 0 && dada_gpu_rings();
++	if (validated && (ret = waitProducer(bos, request->nr_bos)) != kIOReturnSuccess) {
+ 		request->fence = 0;
+ 		IOLockUnlock(gGPULock);
+ 		goto out;
+@@ -2173,12 +2212,16 @@
+ 	 * handle recycling until command validation and fence publication finish. */
+ 	again = pushInterval;
+ 	for (uint32_t i = 0; i < request->nr_bos; i++) {
+-		struct gpu_buffer * b = buffer(bos[i].handle);
++		/* waitProducer succeeded only after a complete pass under the
++		 * current lock, including revalidation on every reacquisition. */
++		struct gpu_buffer * b = validated ? &fBuffers[bos[i].handle - 1] : buffer(bos[i].handle);
+ 
+ 		if (b == NULL) {
+ 			bos[i].handle = 0;
+ 			continue;
+ 		}
++		if (b->surface && b->surface->splashSlot >= 0)
++			splashMask |= 1u << splashIndex(b->surface);
+ 		const bool host = (b->flags & GPU_BUFFER_HOST) != 0;
+ 		const uint64_t bytes = b->flushSize ? b->flushSize : b->size;
+ 		if ((b->flags & GPU_BUFFER_COHERENT) != 0) {
+@@ -2259,9 +2302,9 @@
+ 	 * (With two rings: the window server's to ring 0, everybody else's to ring 1. A client's submissions are all on one
+ 	 * ring, so its own fences -- fLastFence for gpu_fair_ms, its buffers' -- are done in the order they were given.)
+ 	 */
++	if (splashMask) splashGates(splashMask, true);
+ 	dada_gpu_next_ring(fYields ? 1 : 0);
+ 	request->fence = redwood_gpu_submit(addresses, words, count);
+-	fLastFence = request->fence != 0 ? request->fence : fLastFence;
+ 	/*
+ 	 * The ring is full and the core is not reading it: it has stopped. With gpu_recover=1 it is
+ 	 * reset and given this submission again -- after a reset the ring is empty, so there is
+@@ -2276,6 +2319,7 @@
+ 			request->fence = redwood_gpu_submit(addresses, words, count);
+ 		}
+ 	}
++	if (request->fence) fLastFence = request->fence;
+ 	if (gpu_log && request->fence != 0) {
+ 		/* "tl: Q FENCE at US: N buffers, B of 4 MB or more, W words of commands": what was given (tl: q: what it took) */
+ 		uint32_t big = 0, all_words = 0;
+@@ -2318,6 +2362,7 @@
+ 			}
+ 		}
+ 	}
++	if (splashMask) splashGates(splashMask, false);
+ 	reap();
+ 	if (fSubmits++ < 4) {
+ 		IOLog("RedwoodGPU: submission %u: %u command buffers, the first at %#llx, %u words\n", request->fence, count,

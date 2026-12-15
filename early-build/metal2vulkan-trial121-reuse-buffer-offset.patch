@@ -1,0 +1,96 @@
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -40,6 +40,30 @@
+             let name = executable.as_ref().and_then(|path| Path::new(path).file_name());
+             if name.is_some_and(|name| name == "metal_mesh" || name == "sponza-metal") {
+                 let _ = writeln!(std::io::stderr(), "DADA_M2V_INDEX_BINDING enabled={}", u8::from(enabled));
++            }
++            enabled
++        }
++        #[cfg(not(target_os = "ios"))]
++        false
++    })
++}
++
++fn buffer_offset_reuse_enabled() -> bool {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        #[cfg(target_os = "ios")]
++        {
++            use std::{io::Write, path::Path};
++
++            let enabled = Path::new("/private/var/ngpu/debug/reuse-buffer-offset").exists();
++            let executable = std::env::args_os().next();
++            let name = executable.as_ref().and_then(|path| Path::new(path).file_name());
++            if name.is_some_and(|name| name == "metal_mesh" || name == "sponza-metal") {
++                let _ = writeln!(
++                    std::io::stderr(),
++                    "DADA_M2V_BUFFER_OFFSET enabled={}",
++                    u8::from(enabled),
++                );
+             }
+             enabled
+         }
+@@ -250,6 +274,7 @@
+     /// The current Vulkan segment's index binding. Device-generated commands can clobber it.
+     index: Option<(vk::Buffer, u64, vk::IndexType)>,
+     pub(crate) reuse_index_bindings: bool,
++    pub(crate) reuse_buffer_offsets: bool,
+     /// What the encoders counted since the last one ended, added to the device's counters as each
+     /// ends ([`CommandBuffer::close_encoder`]).
+     tally: Tally,
+@@ -473,6 +498,7 @@
+                         vertex: Vec::new(),
+                         index: None,
+                         reuse_index_bindings: index_reuse_enabled(),
++                        reuse_buffer_offsets: buffer_offset_reuse_enabled(),
+                         tally: Tally::default(),
+                         presents: Vec::new(),
+                         marks: None,
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1013,14 +1013,23 @@
+         let slot = slot(index)?;
+         let bound = match buffer {
+             Some(buffer) => {
+-                if let Bound::Buffer {
+-                    buffer: held,
+-                    offset: at,
+-                } = &self.tables[table].buffers[slot]
+-                {
+-                    if held.address() == buffer.address() && *at == offset {
+-                        return Ok(());
++                let reuse_offset = self.building.as_ref().is_some_and(|b| b.reuse_buffer_offsets);
++                match &mut self.tables[table].buffers[slot] {
++                    Bound::Buffer {
++                        buffer: held,
++                        offset: at,
++                    } if held.address() == buffer.address() => {
++                        if *at == offset {
++                            return Ok(());
++                        }
++                        if reuse_offset {
++                            // The current recording already keeps this exact object alive.
++                            *at = offset;
++                            self.changed();
++                            return Ok(());
++                        }
+                     }
++                    _ => {}
+                 }
+                 let building = self.building();
+                 if !buffer.is_of(building.device.core()) {
+--- a/crates/metal2vulkan-runtime/src/tests/draw.rs
++++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
+@@ -2661,6 +2661,11 @@
+                 .unwrap_or_else(|error| panic!("{name}: {error}"));
+             let draw = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
+             draw(encoder.set_render_pipeline_state(&state));
++            // Populate binding facts with an aligned draw before changing offsets on the same
++            // two buffers. At offset zero the three positions are collinear.
++            draw(encoder.set_vertex_buffer(Some(&positions), 0, 0));
++            draw(encoder.set_vertex_buffer(Some(&colors), 0, 1));
++            draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
+             for (positions_at, colors_at, index, alignment) in [(20, 16, 0, 8), (16, 24, 1, 16)] {
+                 draw(encoder.set_vertex_buffer(Some(&positions), positions_at, 0));
+                 draw(encoder.set_vertex_buffer(Some(&colors), colors_at, 1));

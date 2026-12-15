@@ -1,0 +1,48 @@
+--- a/hakios_dada_wifi.c
++++ b/hakios_dada_wifi.c
+@@ -28,6 +28,8 @@
+ #include <vm/vm_kern_xnu.h>
+ static uint8_t *wifi_fw_scratch;
+ #include <vm/vm_kern.h>
++extern uint64_t d96f_wifi_ceiling_mb(uint64_t mb);
++extern bool d96f_wifi_waiting(void);
+ #include "hakios_mhi_boot.h"
+ 
+ #define say(...) redwood_tl("dwifi: " __VA_ARGS__)
+@@ -1335,6 +1337,11 @@
+ 		say("fw: no 32 MB below 4 GB from the loader (lowdma=, lowdma_mb=): a loader from before 27 October\n");
+ 		return;
+ 	}
++	mb = d96f_wifi_ceiling_mb(mb);
++	if (mb < 16U) {
++		say("D96f Wi-Fi stopped: insufficient lowdma after modem reservation\n");
++		return;
++	}
+ 	dma.pa = low + (4u << 20);
+ 	dma.size = (mb - 4) << 20;
+ 	dma.va = ml_io_map_wcomb((vm_offset_t)dma.pa, (vm_size_t)dma.size);
+@@ -3776,6 +3783,11 @@
+ 	/* from 4 MB on, rounded up to the kernel's 16 KB page: lowdma= is only 4 KB aligned (0x...c3000), and io_map
+ 	 * maps whole pages, so an unaligned start would share its first page with the sound's memory below and take
+ 	 * that page outside the Normal non-cacheable range set below */
++	mb = d96f_wifi_ceiling_mb(mb);
++	if (mb < 48U) {
++		say("D96f Wi-Fi stopped: insufficient lowdma after modem reservation\n");
++		return;
++	}
+ 	hp.base_pa = (low + (4u << 20) + 0x3fffULL) & ~0x3fffULL;
+ 	hp.size = ((low + (mb << 20)) - hp.base_pa) & ~0x3fffULL;
+ 	/* Normal non-cacheable, not Device: the driver bzero()s and memcpy()s this memory, and the loader's
+@@ -3919,6 +3931,12 @@
+ 			say("the modem is %s: the Wi-Fi goes on\n", hakios_mpss_state > 0 ? "up" : "NOT up");
+ 		}
+ 	}
++	/* Do not begin link setup in parallel with the initial MPSS power-up. */
++	for (unsigned waited=0; d96f_wifi_waiting() && waited<150; waited++) ms(1000);
++	if (d96f_wifi_waiting()) {
++		say("D96f MPSS still starting, skipping Wi-Fi link setup\n");
++		return;
++	}
+ 	look("as the boot left it");
+ 	/*
+ 	 * The chip from cold (boot-arg dadawifi_coldms=MS; default 0: not): Android reboots into the loader with Wi-Fi and

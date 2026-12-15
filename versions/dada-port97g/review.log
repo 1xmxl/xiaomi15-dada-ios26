@@ -1,0 +1,2 @@
+PASS V97f early control, V97g core allocation and routing distinct from physical traffic and registration
+PASS V97d negative control, synthetic positive, 13 missing fields, phase mismatch, control before readiness, no QMUX, no inferred data session

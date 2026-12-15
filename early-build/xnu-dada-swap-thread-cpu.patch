@@ -1,0 +1,68 @@
+diff --git a/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+index d967bea..05980e8 100644
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -27,6 +27,7 @@
+ #include <kern/thread_call.h>
+ #include <kern/thread.h>
+ #include <kern/clock.h>
++#include <kern/recount.h>
+ #include <pexpert/pexpert.h>
+ #include <sys/systm.h>
+ #include <sys/proc.h>
+@@ -173,6 +174,7 @@ static TUNABLE(uint32_t, gFilter, "fb_filter", 1);
+ static TUNABLE(uint32_t, gRefreshHz, "fb_hz", kFBRefreshHz);
+ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
+ static TUNABLE(uint32_t, gVSyncTrace, "fb_vsync_trace", 0);
++static TUNABLE(uint32_t, gSwapCpuTrace, "fb_swap_cpu_trace", 0);
+ extern "C" uint64_t redwood_touch_activity;
+ /*
+  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
+@@ -984,6 +986,24 @@ IOMobileFramebuffer::reportFrameTimes(void)
+ 
+ static bool traceTouch(uint64_t now);
+ 
++static bool
++traceSwapCpu(const char *phase, uint32_t swap_id, uint64_t now)
++{
++	if (!gSwapCpuTrace) {
++		return false;
++	}
++	uint64_t touch = __atomic_load_n(&redwood_touch_activity, __ATOMIC_RELAXED);
++	if (touch == 0 || touch > now || micros(now - touch) > 2000000) {
++		return false;
++	}
++	boolean_t interrupt_state = ml_set_interrupts_enabled(FALSE);
++	uint64_t cpu_time = recount_current_thread_time_mach();
++	ml_set_interrupts_enabled(interrupt_state);
++	redwood_tl("tl: swapcpu %s %u at %llu pid %d tid %llu cpu %llu\n",
++	    phase, swap_id, micros(now), proc_selfpid(), thread_tid(current_thread()), micros(cpu_time));
++	return true;
++}
++
+ /* SwapEnd: the swap is handed to the thread that puts frames on the panel, as soon as that has no other waiting. */
+ void
+ IOMobileFramebuffer::present(const uint8_t * swap)
+@@ -999,6 +1019,7 @@ IOMobileFramebuffer::present(const uint8_t * swap)
+ 	if (gTouchLat) {
+ 		redwood_tl("tl: s %u at %llu\n", swapWord(swap, SWAP_ID), micros(now));
+ 	}
++	traceSwapCpu("submit", swapWord(swap, SWAP_ID), now);
+ 	IOLockLock(fSwapLock);
+ 	fStatSwapsLate += fSwapTime != 0 && now - fSwapTime > period && now - fSwapTime < pause;
+ 	fSwapTime = now;
+@@ -1653,11 +1674,12 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 			return kIOReturnBadArgument;
+ 		}
+ 		out[0] = OSIncrementAtomic(&fOwner->fSwapID) + 1;
+-		if (gVSyncTrace) {
++		if (gVSyncTrace || gSwapCpuTrace) {
+ 			uint64_t now = mach_absolute_time();
+-			if (traceTouch(now)) {
++			bool timed = traceSwapCpu("begin", (uint32_t)out[0], now);
++			if (traceTouch(now) || timed) {
+ 				redwood_tl("tl: begin %llu at %llu\n", out[0], micros(now));
+ 			}
+ 		}
+ 		args->scalarOutputCount = 1;
+ 		return kIOReturnSuccess;

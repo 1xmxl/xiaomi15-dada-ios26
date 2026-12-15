@@ -1,0 +1,43 @@
+--- a/apfs_vnops.c
++++ b/apfs_vnops.c
+@@ -25,6 +25,16 @@
+ #include <os/atomic_private.h>
+ #include <vfs/vfs_support.h>
+ #include "jobs.h"
++/* Stage0 DSU leaves the immutable boot image on /redwood. Keep the
++ * complete 96-byte component out of the 96-byte synthetic name slot. */
++#define D97C_LINK (D96_CC_BASE + D96_CC_COUNT)
++#define D97C_NAME "726564776F6F640000000000000000000000000000000000000000000000000000000000000000000000000000000000"
++#define D97C_TARGET "/redwood/" D97C_NAME
++static inline const char *
++d97c_name(const struct apfs_synth *sy)
++{
++	return sy->id == D97C_LINK ? D97C_NAME : sy->name;
++}
+ 
+ /* How much is read out of a file at a time when copying into a uio. */
+ 
+@@ -934,8 +944,10 @@
+ 		/* the synthetic directories in this one, after what is on the volume */
+ 		for (i = 0; error == 0 && i < am->am_nsynth; i++) {
+ 			if (am->am_synth[i].parent == an->an_id) {
+-				error = apfs_vnop_readdir_one(&rc, am->am_synth[i].name,
+-				    strlen(am->am_synth[i].name), am->am_synth[i].id, cc_job(am->am_synth[i].id) ? DT_REG : DT_DIR);
++				const struct apfs_synth *sy = &am->am_synth[i];
++				const char *entry = d97c_name(sy);
++				error = apfs_vnop_readdir_one(&rc, entry, strlen(entry), sy->id,
++				    sy->id == D97C_LINK ? DT_LNK : (cc_job(sy->id) ? DT_REG : DT_DIR));
+ 			}
+ 		}
+ 		apfs_unlock(am);
+@@ -972,6 +984,10 @@
+ 
+ 	if (!vnode_islnk(vp)) {
+ 		return EINVAL;
++	}
++	if (an->an_id == D97C_LINK) {
++		char target[] = D97C_TARGET;
++		return uiomove(target, (int)(sizeof(target) - 1U), ap->a_uio);
+ 	}
+ 	link = os_atomic_load(&an->an_link, acquire);
+ 	if (link == NULL) {

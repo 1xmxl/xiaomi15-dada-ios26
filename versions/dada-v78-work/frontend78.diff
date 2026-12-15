@@ -1,0 +1,117 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -12,6 +12,7 @@
+ #import <objc/message.h>
+ #include "NativeRenderServer.h"
+ #include "Specialize77.hpp"
++#include "LibraryIndex78.hpp"
+ #include <os/log.h>
+ #include <algorithm>
+ #include <array>
+@@ -705,8 +706,8 @@
+  CC_SHA256_Update(&context,request.data(),(CC_LONG)request.size());
+  unsigned char key[CC_SHA256_DIGEST_LENGTH];CC_SHA256_Final(key,&context);
+  char name[2*CC_SHA256_DIGEST_LENGTH+8];
+- for(int i=0;i<CC_SHA256_DIGEST_LENGTH;i++)snprintf(name+2*i,3,"%02x",key[i]);
+- strlcat(name,".reply",sizeof name);
++ metal78::writeHex(name,key,sizeof key);
++ memcpy(name+2*sizeof key,".reply",sizeof(".reply"));
+  return @(name);
+ }
+ static NSString *shaderCachePath(NSString *name) {
+@@ -761,8 +762,9 @@
+  return good;
+ }
+ static void shaderCacheWrite(NSString *path,NSData *metallib,NSString *warnings) {
+- if(!path || !metallib.length)return;
++ if(!path || !metallib.length || metallib.length>UINT32_MAX)return;
+  NSData *warned=[warnings dataUsingEncoding:NSUTF8StringEncoding];
++ if(warned.length>UINT32_MAX-metallib.length)return;
+  NBShaderCacheHeader header={kNBShaderCacheMagic,(uint32_t)warned.length,metallib.length,{}};
+  NSMutableData *file=[NSMutableData dataWithCapacity:sizeof header+warned.length+metallib.length];
+  [file appendBytes:&header length:sizeof header];
+@@ -864,7 +866,8 @@
+    called=true;
+    if(type==15) {
+     size_t off=0,n=0;
+-    if(status || !spec77::reply((const uint8_t*)reply,length,off,n)) {
++    if(status || !metal78::replyLayout((const uint8_t*)reply,length) ||
++       !spec77::reply((const uint8_t*)reply,length,off,n)) {
+      message=why&&*why?@(why):[NSString stringWithFormat:@"Metal specialization reply rejected (status %d)",status];
+      return;
+     }
+@@ -1662,7 +1665,10 @@
+ @end
+ 
+ // ---- libraries, functions, states ----
+-@interface NBLibrary : NBObject
++@interface NBLibrary : NBObject {
++ @public
++ metal78::LibraryIndex _stitchIndex;
++}
+ @property(nonatomic) NmbLibrary *handle;
+ @property(nonatomic,strong) id storage;          // what keeps the metallib's bytes mapped: its functions' bitcode, for stitching
+ @property(nonatomic) const uint8_t *bytes;
+@@ -1849,6 +1855,7 @@
+  MTLFunctionConstantValues *snapshot=[values copy];
+  NSArray *indexed=[snapshot newIndexedConstantArray],*named=[snapshot newNamedConstantArray];
+  std::vector<NmbConstant> constants;
++ constants.reserve(indexed.count+named.count);
+  for(unsigned group=0;group<2;group++)for(id value in (group?named:indexed)) {
+   if(!methodABI(value,@selector(dataType),"Q16@0:8") || !methodABI(value,@selector(data),"^v16@0:8") ||
+      !methodABI(value,group?@selector(name):@selector(index),group?"@16@0:8":"Q16@0:8")) {
+@@ -1863,7 +1870,9 @@
+  for(const NmbConstant &c:constants) {
+   char head[32];if(!c.name)snprintf(head,sizeof head,"#%llu",(unsigned long long)c.index);
+   text+=text.empty()?"":" ";text+=c.name?c.name:head;snprintf(head,sizeof head,":%llu:",(unsigned long long)c.type);text+=head;
+-  for(uint64_t i=0;i<c.length;i++){snprintf(head,sizeof head,"%02x",((const uint8_t *)c.bytes)[i]);text+=head;}
++  const size_t at=text.size();
++  text.resize(at+2*c.length);
++  metal78::writeHex(text.data()+at,(const uint8_t *)c.bytes,c.length);
+  }
+  const uint64_t functionBegan=nowUs();
+  NmbFunction *handle=(zeroRest?nmb_function_new_specialized_zero_rest:nmb_function_new_specialized)(_handle,name.UTF8String,constants.data(),
+@@ -5434,11 +5443,14 @@
+   if(error)*error=nbError(@"invalid Metal DAG text");
+   return nil;
+  }
+- word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
++ const size_t textBytes=strlen(text)+1;
++ if(textBytes>UINT32_MAX-36 || functions.count>(UINT32_MAX-36-textBytes)/9) {
++  if(error)*error=nbError(@"Metal DAG too large");return nil;
++ }
++ word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+textBytes);
+  word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
+- // The function array keeps all library storage alive for this request.
+- // Keep independent cursors. Repeated functions may have different values.
+- std::unordered_map<const uint8_t *,dag75::Directory> dirs;
++ // Only the metadata directory is shared. Each function's actual
++ // specialization, source and exported name remain request-specific.
+  unsigned long specializedCount=0;
+  auto refuse=[&](NSString *reason)->id<MTLLibrary> {
+   ++gStitchFailed;
+@@ -5452,8 +5464,8 @@
+   NBFunction *fn=(NBFunction *)function;
+   dag75::Input in;
+   NSString *source=fn.sourceName?:fn.name;
+-  const uint8_t *file=fn.library.bytes;
+-  if(!file || !dirs[file].lookup(file,fn.library.length,source.UTF8String,in)) {
++  NBLibrary *library=fn.library;
++  if(!library || !library->_stitchIndex.lookup(library.bytes,library.length,source.UTF8String,in)) {
+    // Older containers without per-entry metadata still support the plain path.
+    if(fn.constantValues || ![source isEqualToString:fn.name])
+     return refuse([NSString stringWithFormat:@"cannot read metadata for %@",source]);
+@@ -5470,11 +5482,12 @@
+                     specialized?specialized.length:in.size))return refuse(@"invalid DAG bitcode size");
+  }
+  // The ascr field expects a stitching graph (AIRS), never an AIRC constant script.
++ if(request.size()>UINT32_MAX-24u)return refuse(@"Metal stitching data exceeds request limit");
+  word(0x6e756d73);word(0);
+  word(0x7074666d);word(0);word(0x61726964);word(0);
+  if(specializedCount) {
+   static std::atomic<unsigned> reports{0};
+-  if(reports.fetch_add(1)<4)NBLOG(@"v77 DAG functions=%lu specialized=%lu",(unsigned long)functions.count,specializedCount);
++  if(reports.fetch_add(1)<4)NBLOG(@"v78 DAG functions=%lu specialized=%lu",(unsigned long)functions.count,specializedCount);
+  }
+  NSString *warnings=nil,*failure=nil;
+  NSData *metallib=codeGenRequest(14,request,&warnings,&failure);

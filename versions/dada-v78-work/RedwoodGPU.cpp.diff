@@ -1,0 +1,116 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -1205,10 +1205,22 @@
+ {
+ 	bool busy = redwood_gpu_ready() && b->fence != 0 && !redwood_gpu_done(b->fence);
+ 
++	/* Reclaim completed entries before considering a blocking wait. */
++	if (busy && fLeftCount == GPU_LEFT) reap(zbatch);
++	if (b->surface != NULL) unindexSurface(b);
++	struct gpu_buffer detached;
+ 	if (busy && fLeftCount == GPU_LEFT) {
+-		busy = !gpuWait(b->fence, 1000);        /* (nowhere to keep it: this one is waited for) */
+-	}
+-	if (b->surface != NULL) unindexSurface(b);
++		/* gpuWait can drop gGPULock. Hand the old resources to this stack
++		 * owner first. The handle may be reused while the lock is out. */
++		detached = *b;
++		b->memory = NULL;
++		b->surface = NULL;
++		b->map = NULL;
++		fBufferCount--;
++		fBufferBytes -= detached.size;
++		b = &detached;
++		busy = !gpuWait(b->fence, 1000);
++	}
+ 	if (busy && fLeftCount < GPU_LEFT) {
+ 		struct gpu_left * left = &fLeft[fLeftCount++];
+ 
+@@ -1223,11 +1235,10 @@
+ 		if (busy) {
+ 			static uint32_t said;
+ 
+-			if (b->surface == NULL) {
+-				b->memory->retain();
+-			} else {
+-				b->surface->memory->retain();
+-			}
++			/* The GPU may still write. A splash surface's memory owns only
++			 * its metadata page. Preserve the actual mapping, backing and
++			 * surface reference on this terminal timeout, as for fLeft
++			 * entries at client close. Never recycle its display slot. */
+ 			if (said++ < 8) {
+ 				IOLog("RedwoodGPU: the GPU is not done with what it was given: a buffer of %llu bytes stays its own\n", b->size);
+ 			}
+@@ -1242,21 +1253,22 @@
+ 			}
+ 			redwood_gpu_address_free(b->address, b->size);
+ 		}
+-		if (b->map != NULL) {
++		if (!busy && b->map != NULL) {
+ 			b->map->release();
+ 			b->map = NULL;
+ 		}
+-		if (b->memory != NULL) {
+-			if (!busy && b->surface == NULL && gpuZeroPoolStage(zbatch, b->memory, b->size, b->flags)) {
++		if (!busy && b->memory != NULL) {
++			if (b->surface == NULL && gpuZeroPoolStage(zbatch, b->memory, b->size, b->flags)) {
+ 				b->memory = NULL;
+ 			} else {
+ 				b->memory->release();
+ 			}
+ 		}
+-		if (b->surface != NULL) {
++		if (!busy && b->surface != NULL) {
+ 			MiniIOSurfaceDrop(b->surface);
+ 		}
+ 	}
++	if (b == &detached) return;
+ 	b->memory = NULL;
+ 	b->surface = NULL;
+ 	fBufferCount--;
+@@ -1268,10 +1280,15 @@
+ RedwoodGPUUserClient::reap(struct gpu_zpool_batch * zbatch)
+ {
+ 	bool needTlbFlush = false;
++	uint32_t pending = 0;
+ 	for (uint32_t i = 0; i < fLeftCount;) {
+ 		struct gpu_left * left = &fLeft[i];
+ 
+-		if (redwood_gpu_ready() && !redwood_gpu_done(left->fence)) {
++		/* Defer all buffers sharing a pending ticket to the next pass.
++		 * Forget the sample on return. Never infer success from it. */
++		if ((pending != 0 && pending == left->fence) ||
++		    (redwood_gpu_ready() && !redwood_gpu_done(left->fence))) {
++			pending = left->fence;
+ 			i++;
+ 			continue;
+ 		}
+@@ -1533,7 +1550,10 @@
+ 		place = NULL;
+ 		for (uint32_t i = 0; i < GPU_KEPT; i++) {
+ 			if (fKept[i].memory == NULL) {
+-				place = place != NULL ? place : &fKept[i];
++				if (!place) place = &fKept[i];
++				/* Keep first-free ordering. No oldest candidate needed
++				 * unless there is pressure on the byte or slot budget. */
++				if (fKeptBytes + size <= GPU_KEPT_BYTES) break;
+ 			} else if (oldest == NULL || fKept[i].since < oldest->since) {
+ 				oldest = &fKept[i];
+ 			}
+@@ -1581,11 +1601,13 @@
+ 	struct gpu_kept * found = NULL;
+ 	uint64_t old;
+ 
++	/* began predates the lock. Another thread may have returned a BO
++	 * later. Unsigned subtraction must not evict that fresh entry. */
+ 	nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
+-	for (uint32_t i = 0; i < GPU_KEPT; i++) {
++	for (uint32_t i = 0; fKeptBytes != 0 && i < GPU_KEPT; i++) {
+ 		struct gpu_kept * k = &fKept[i];
+ 
+-		if (k->memory != NULL && began - k->since > old) {
++		if (k->memory != NULL && began > k->since && began - k->since > old) {
+ 			dropKeptDeferred(k, &zbatch);
+ 			needTlbFlush = true;
+ 		}

@@ -1,0 +1,110 @@
+--- a/bzero.s
++++ b/bzero.s
+@@ -76,6 +76,21 @@
+     add     x4,      x3, #64  // end of first cacheline to zero
+     subs    x2,      x2, x4   // if the end of the buffer comes first, jump
+     b.ls    1f                //    directly to the cleanup pass.
++    cmp     x2, #256
++    b.lo    0f
++L_zero256:
++    add     x4, x3, #64
++    add     x5, x3, #128
++    add     x6, x3, #192
++    dc      zva, x3
++    dc      zva, x4
++    dc      zva, x5
++    dc      zva, x6
++    add     x3, x3, #256
++    sub     x2, x2, #256
++    cmp     x2, #256
++    b.hs    L_zero256
++    cbz     x2, 1f
+ 0:  dc      zva,     x3       // zero cacheline
+     add     x3,      x3, #64  // increment pointer
+     subs    x2,      x2, #64  // decrement length
+@@ -92,15 +107,38 @@
+  *  Small buffer store engine                                                *
+  *****************************************************************************/
+ 
+-0:  str     x1,     [x3],#8
+ L_bzeroSmall:
+-    subs    x2,      x2, #8
+-    b.cs    0b
+-    adds    x2,      x2, #8
++    tbz     x2, #6, L_bzeroSmall6
++    stp     x1, x1, [x3], #16
++    stp     x1, x1, [x3], #16
++    stp     x1, x1, [x3], #16
++    stp     x1, x1, [x3], #16
++L_bzeroSmall6:
++    tbz     x2, #5, L_bzeroSmall5
++    stp     x1, x1, [x3], #16
++    stp     x1, x1, [x3], #16
++L_bzeroSmall5:
++    tbz     x2, #4, L_bzeroSmall4
++    stp     x1, x1, [x3], #16
++L_bzeroSmall4:
++    tbz     x2, #3, L_bzeroSmall3
++    str     x1, [x3], #8
++L_bzeroSmall3:
++    tst     x2, #7
+     b.eq    2f
+-1:  strb    w1,     [x3],#1
+-    subs    x2,      x2, #1
+-    b.ne    1b
++    tbz     x2, #2, L_bzeroSmall2
++    strb    w1, [x3], #1
++    strb    w1, [x3], #1
++    strb    w1, [x3], #1
++    strb    w1, [x3], #1
++L_bzeroSmall2:
++    tbz     x2, #1, L_bzeroSmall1
++    strb    w1, [x3], #1
++    strb    w1, [x3], #1
++L_bzeroSmall1:
++    tbz     x2, #0, L_bzeroSmall0
++    strb    w1, [x3], #1
++L_bzeroSmall0:
+ 2:  POP_FRAME
+     ARM64_STACK_EPILOG _bzero
+ 
+@@ -158,15 +196,32 @@
+  *  Small buffer store engine                                                *
+  *****************************************************************************/
+ 
+-0:  str     x1,     [x3],#8
+ L_memsetSmall:
+-    subs    x2,      x2, #8
+-    b.cs    0b
+-    adds    x2,      x2, #8
++    tbz     x2, #5, L_memsetSmall5
++    stp     x1, x1, [x3], #16
++    stp     x1, x1, [x3], #16
++L_memsetSmall5:
++    tbz     x2, #4, L_memsetSmall4
++    stp     x1, x1, [x3], #16
++L_memsetSmall4:
++    tbz     x2, #3, L_memsetSmall3
++    str     x1, [x3], #8
++L_memsetSmall3:
++    tst     x2, #7
+     b.eq    2f
+-1:  strb    w1,     [x3],#1
+-    subs    x2,      x2, #1
+-    b.ne    1b
++    tbz     x2, #2, L_memsetSmall2
++    strb    w1, [x3], #1
++    strb    w1, [x3], #1
++    strb    w1, [x3], #1
++    strb    w1, [x3], #1
++L_memsetSmall2:
++    tbz     x2, #1, L_memsetSmall1
++    strb    w1, [x3], #1
++    strb    w1, [x3], #1
++L_memsetSmall1:
++    tbz     x2, #0, L_memsetSmall0
++    strb    w1, [x3], #1
++L_memsetSmall0:
+ 2:  POP_FRAME
+     ARM64_STACK_EPILOG _memset
+ 

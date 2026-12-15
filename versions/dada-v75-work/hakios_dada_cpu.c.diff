@@ -1,0 +1,42 @@
+--- a/hakios_dada_cpu.c
++++ b/hakios_dada_cpu.c
+@@ -907,6 +907,7 @@
+  * Every 2 s: each domain's level and clock, its busiest CPU, the GPU's speed and busyness, the hottest sensor, the caps.
+  */
+ extern uint64_t hakios_cpu_idle_mach(int cpu);
++extern void hakios_prime_sched_stats(uint64_t *, uint64_t *, uint64_t *);
+ extern int hakios_cpu_cluster(int cpu);
+ extern uint64_t hakios_dada_gpu_busy_us(void);
+ extern bool hakios_dada_gpu_has_pending_work(void);
+@@ -1079,6 +1080,7 @@
+ 	bool gpu_hw_baseline = false;
+ 	uint32_t gpu_pending_windows = 0, gpu_queued_samples = 0, gpu_hw_samples = 0;
+ 	uint32_t cpu_burst[4] = { 0 };
++	uint32_t perf_only = 0, both_hot = 0;
+ 	uint32_t limited[2] = {0}, top_req[2] = {0}, heavy = 0, gpu_sum = 0;
+ 	int32_t peak_temp = INT32_MIN;
+ 	uint32_t first_top[4] = {0};
+@@ -1461,6 +1463,10 @@
+ 				limited[i] += cap[i] < dom[i].top_sustained;
+ 				top_req[i] += dom[i].khz[level[i]] == dom[i].khz[dom[i].top_sustained];
+ 			}
++			if (domains > 1 && busy[0] >= 900u) {
++				perf_only += busy[1] <= 100u;
++				both_hot += busy[1] >= 900u;
++			}
+ 			heavy += cpu_memory_native && cpu_memory_level == CPU_MEMORY_HEAVY;
+ 			gpu_sum += gpu_busy;
+ 			peak_temp = MAX(peak_temp, temp);
+@@ -1469,6 +1475,12 @@
+ 			uint64_t timestamp;
+ 
+ 			absolutetime_to_nanoseconds(now, &timestamp);
++			uint64_t prime_choices, perf_choices, overrides;
++			hakios_prime_sched_stats(&prime_choices, &perf_choices, &overrides);
++			say("v75 dispatch us=%llu n=%u prime=%llu perf=%llu hint=%llu perf_only=%u both_hot=%u\n",
++			    timestamp / NSEC_PER_USEC, (unsigned)(2000 / WINDOW_MS), prime_choices, perf_choices, overrides,
++			    perf_only, both_hot);
++			perf_only = both_hot = 0;
+ 			say("v73 cpu us=%llu n=%u cap0=%u cap1=%u top0=%u top1=%u mem=%u heavy=%u gpu=%u gcap=%u temp10=%d\n",
+ 			    timestamp / NSEC_PER_USEC, (unsigned)(2000 / WINDOW_MS), limited[0], limited[1], top_req[0], top_req[1],
+ 			    (unsigned)cpu_memory_native, heavy, gpu_sum / (2000 / WINDOW_MS), gpu_heat_limited, peak_temp);

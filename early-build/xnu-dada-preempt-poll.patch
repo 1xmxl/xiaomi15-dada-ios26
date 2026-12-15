@@ -1,0 +1,24 @@
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -2509,6 +2509,7 @@
+ /* enum a6xx_preempt_state */
+ enum { PREEMPT_NONE, PREEMPT_START, PREEMPT_FINISH, PREEMPT_TRIGGERED, PREEMPT_FAULTED, PREEMPT_PENDING };
+ 
++static TUNABLE(uint32_t, gpu_preempt_poll_us, "dadagpu_preempt_poll_us", PREEMPT_POLL_US);
+ static TUNABLE(uint32_t, gpu_preempt_ib, "dadagpu_preempt_ib", 1);
+ static TUNABLE(uint32_t, gpu_preempt_post, "dadagpu_preempt_post", 1);  /* 0: the postamble a NOP (preempt_disable_postamble) */
+ static struct gpu_block core_record[RINGS], core_smmu_info, core_postamble;
+@@ -2745,7 +2746,12 @@
+ 			preempt_stat.since = now;
+ 		}
+ 		if (again) {
+-			nanoseconds_to_absolutetime(PREEMPT_POLL_US * NSEC_PER_USEC, &deadline);
++			uint32_t poll_us = PREEMPT_POLL_US;
++
++			if (preempt_state == PREEMPT_TRIGGERED) {
++				poll_us = MAX(50u, MIN(gpu_preempt_poll_us, PREEMPT_POLL_US));
++			}
++			nanoseconds_to_absolutetime(poll_us * NSEC_PER_USEC, &deadline);
+ 			assert_wait_deadline_with_leeway((event_t)&preempt_poller, THREAD_UNINT, TIMEOUT_URGENCY_SYS_CRITICAL,
+ 			    now + deadline, 0);
+ 		} else {

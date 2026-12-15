@@ -1,0 +1,161 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -13,6 +13,7 @@
+ #include "NativeRenderServer.h"
+ #include "Specialize77.hpp"
+ #include "LibraryIndex78.hpp"
++#include "Stitch79.hpp"
+ #include <os/log.h>
+ #include <algorithm>
+ #include <array>
+@@ -850,7 +851,7 @@
+  NSString *cachedName=shaderCacheName(compilerUuid,type,request);
+  NSString *cached=shaderCachePath(cachedName);
+  NSData *kept=nil;NSString *keptWarnings=nil;
+- if(shaderCacheRead(cached,cachedName,&kept,&keptWarnings) &&
++ if(shaderCacheRead(cached,cachedName,&kept,&keptWarnings) && kept.length &&
+     (type!=15||spec77::bitcode((const uint8_t*)kept.bytes,kept.length))) {
+   gCompileCached++;
+   *warnings=keptWarnings;*failure=nil;
+@@ -873,18 +874,17 @@
+     }
+     metallib=[NSData dataWithBytes:(const uint8_t*)reply+off length:n];return;
+    }
+-   uint32_t header=0,warning=0;
+-   if(reply && length>=16){memcpy(&header,(const uint8_t *)reply+8,4);memcpy(&warning,(const uint8_t *)reply+12,4);}
+-   if(status || !reply || length<16 || (uint64_t)header+warning>length) {
++   size_t offset=0,notes=0;
++   if(status || !stitch79::payload((const uint8_t*)reply,length,offset,notes)) {
+     message=why && *why?@(why):[NSString stringWithFormat:@"the Metal compiler failed (status %d)",status];
+     return;
+    }
+-   if(warning)warned=[[NSString alloc] initWithBytes:(const uint8_t *)reply+header length:warning encoding:NSUTF8StringEncoding];
+-   metallib=[NSData dataWithBytes:(const uint8_t *)reply+header+warning length:length-header-warning];
++   if(notes)warned=[[NSString alloc] initWithBytes:(const uint8_t *)reply+offset-notes length:notes encoding:NSUTF8StringEncoding];
++   metallib=[NSData dataWithBytes:(const uint8_t *)reply+offset length:length-offset];
+   });});
+   gTimeCompile.add(compileBegan);
+  }
+- if(!called)message=@"the Metal compiler did not answer";
++ if(!called || (!message && !metallib.length))message=@"the Metal compiler did not return a payload";
+  *warnings=warned;*failure=message;
+  if(!message)shaderCacheWrite(cached,metallib,warned);
+  return message?nil:metallib;
+@@ -5437,54 +5437,59 @@
+  }
+  if(!dag.length){if(error)*error=nbError(@"the stitching graphs have no DAG text");return nil;}
+  std::vector<uint8_t> request;
+- auto word=[&](uint32_t v){const uint8_t *b=(const uint8_t *)&v;request.insert(request.end(),b,b+4);};
+- const char *text=dag.UTF8String;
+- if(!text || strlen(text)!=[dag lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) {
+-  if(error)*error=nbError(@"invalid Metal DAG text");
+-  return nil;
+- }
+- const size_t textBytes=strlen(text)+1;
+- if(textBytes>UINT32_MAX-36 || functions.count>(UINT32_MAX-36-textBytes)/9) {
+-  if(error)*error=nbError(@"Metal DAG too large");return nil;
+- }
+- word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+textBytes);
+- word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
+- // Only the metadata directory is shared. Each function's actual
+- // specialization, source and exported name remain request-specific.
+- unsigned long specializedCount=0;
++ unsigned long specializedCount=0,ordinal=0;
++ static std::atomic<unsigned> started{0};
++ const bool trace=functions.count>=8 && started.fetch_add(1,std::memory_order_relaxed)<4;
++ if(trace)NBLOG(@"v79 DAG begin functions=%lu",(unsigned long)functions.count);
+  auto refuse=[&](NSString *reason)->id<MTLLibrary> {
+   ++gStitchFailed;
+-  noteProblem([NSString stringWithFormat:@"v77 DAG input: %@",reason]);
++  if(trace)NBLOG(@"v79 DAG input failed at %lu (%lu specialized): %@",ordinal,specializedCount,reason);
++  noteProblem([NSString stringWithFormat:@"v79 DAG input %lu: %@",ordinal,reason]);
+   if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure
+                                   userInfo:@{NSLocalizedDescriptionKey:reason}];
+   return nil;
+  };
+- for(id function in functions) {
+-  if(![function isKindOfClass:[NBFunction class]])return refuse(@"foreign function");
+-  NBFunction *fn=(NBFunction *)function;
+-  dag75::Input in;
+-  NSString *source=fn.sourceName?:fn.name;
+-  NBLibrary *library=fn.library;
+-  if(!library || !library->_stitchIndex.lookup(library.bytes,library.length,source.UTF8String,in)) {
+-   // Older containers without per-entry metadata still support the plain path.
+-   if(fn.constantValues || ![source isEqualToString:fn.name])
+-    return refuse([NSString stringWithFormat:@"cannot read metadata for %@",source]);
+-   NSData *legacy=functionBitcode(fn);
+-   if(!dag75::append(request,0x62697463,(const uint8_t*)legacy.bytes,legacy.length))
+-    return refuse([NSString stringWithFormat:@"bitcode unavailable for %@",source]);
+-   continue;
+-  }
+-  NSString *why=nil;
+-  NSData *specialized=specializeBeforeStitching(fn,in,&why);
+-  if(why)return refuse(why);
+-  if(specialized)++specializedCount;
+-  if(!dag75::append(request,0x62697463,specialized?(const uint8_t*)specialized.bytes:in.code,
+-                    specialized?specialized.length:in.size))return refuse(@"invalid DAG bitcode size");
+- }
+- // The ascr field expects a stitching graph (AIRS), never an AIRC constant script.
+- if(request.size()>UINT32_MAX-24u)return refuse(@"Metal stitching data exceeds request limit");
+- word(0x6e756d73);word(0);
+- word(0x7074666d);word(0);word(0x61726964);word(0);
++ {
++  // Keep raw pieces alive until the final ordered copy. Bound autoreleased
++  // compiler responses and script temporaries to one function at a time.
++  NSString *stableText=[dag copy];
++  const char *text=stableText.UTF8String;
++  stitch79::Batch batch;
++  if(!text || strlen(text)!=[stableText lengthOfBytesUsingEncoding:NSUTF8StringEncoding] ||
++     !batch.begin(text,strlen(text)+1,functions.count))return refuse(@"invalid or oversized Metal DAG");
++  __attribute__((objc_precise_lifetime)) NSMutableArray *owners=[NSMutableArray array];
++  [owners addObject:stableText];
++  NSString *reason=nil;
++  for(id function in functions) {
++   ++ordinal;
++   @autoreleasepool {
++    if(![function isKindOfClass:[NBFunction class]]){reason=@"foreign function";break;}
++    NBFunction *fn=(NBFunction *)function;
++    dag75::Input in;
++    NSString *source=fn.sourceName?:fn.name;
++    NBLibrary *library=fn.library;
++    NSData *owned=nil;
++    if(!library || !library->_stitchIndex.lookup(library.bytes,library.length,source.UTF8String,in)) {
++     if(fn.constantValues || ![source isEqualToString:fn.name]) {
++      reason=[NSString stringWithFormat:@"cannot read metadata for %@",source];break;
++     }
++     owned=functionBitcode(fn);
++     if(!owned.length){reason=[NSString stringWithFormat:@"bitcode unavailable for %@",source];break;}
++    } else {
++     NSString *why=nil;
++     owned=specializeBeforeStitching(fn,in,&why);
++     if(why){reason=why;break;}
++     if(owned)++specializedCount;
++    }
++    if(!batch.add(owned?(const uint8_t*)owned.bytes:in.code,owned?owned.length:in.size)){
++     reason=@"invalid DAG bitcode size";break;
++    }
++    if(owned)[owners addObject:owned];else [owners addObject:library];
++   }
++  }
++  if(reason)return refuse(reason);
++  if(!batch.finish(request))return refuse(@"incomplete Metal stitching payload");
++ }
+  if(specializedCount) {
+   static std::atomic<unsigned> reports{0};
+   if(reports.fetch_add(1)<4)NBLOG(@"v78 DAG functions=%lu specialized=%lu",(unsigned long)functions.count,specializedCount);
+@@ -5499,9 +5504,13 @@
+   if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure userInfo:@{NSLocalizedDescriptionKey:failure}];
+   return nil;
+  }
+- gStitchMade++;
++ if(trace)NBLOG(@"v79 DAG compiled bytes=%lu",(unsigned long)metallib.length);
+  dispatch_data_t data=dispatch_data_create(metallib.bytes,metallib.length,nullptr,^{(void)metallib;});
+- return [(id<MTLDevice>)self newLibraryWithData:data error:error];
++ if(!data)return refuse(@"stitched metallib allocation failed");
++ id<MTLLibrary> library=[(id<MTLDevice>)self newLibraryWithData:data error:error];
++ if(library)++gStitchMade;else ++gStitchFailed;
++ if(trace)NBLOG(@"v79 DAG library accepted=%d",library!=nil);
++ return library;
+ }
+ - (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d destinationBinaryArchive:(id<MTLBinaryArchive>)archive error:(NSError **)error {
+  (void)archive;return [(id<MTLDevice>)self newLibraryWithStitchedDescriptor:d error:error];

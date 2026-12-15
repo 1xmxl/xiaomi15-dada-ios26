@@ -1,0 +1,183 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -86,6 +86,7 @@
+ 
+ /* The swap request (IOMobileFramebufferSwapEnd): 0x46c bytes, of which we read these. */
+ #define SWAP_SIZE               0x46c
++#define SWAP_KEEP               0x110 /* last diagnostic word is at 0x10c */
+ #define SWAP_ID                 0x50
+ #define SWAP_SURFACE(layer)     (0x54 + 4 * (layer))    /* surface number, 0 = none */
+ #define SWAP_SOURCE(layer)      (0x64 + 16 * (layer))   /* x, y, width, height in the surface */
+@@ -299,7 +300,7 @@
+ 	 * on from there (rc.jobs.fps: 28% of the frames over 16.7 ms with two, 33% with one).
+ 	 */
+ 	IOLock *        fSwapLock;              /* around the next five */
+-	uint8_t         fSwap[SWAP_QUEUE][SWAP_SIZE];   /* the swaps on their way to the panel (fb_queue), from fSwapFirst on */
++	uint8_t         fSwap[SWAP_QUEUE][SWAP_KEEP];   /* the swaps on their way to the panel (fb_queue), from fSwapFirst on */
+ 	MiniIOSurface * fSwapSurfaces[SWAP_QUEUE][SWAP_LAYERS]; /* ... their surfaces, held from SwapEnd on: their maker may let go of them */
+ 	unsigned        fSwapFirst, fSwapsWaiting;
+ 	/*
+@@ -1218,6 +1219,14 @@
+ }
+ 
+ /* SwapEnd: the swap is handed to the thread that puts frames on the panel, as soon as that has no other waiting. */
++/* Unspecified layers retain their state. Legacy callers may omit both masks. */
++static inline bool
++fb_layer_update(uint32_t set, uint32_t clear, unsigned layer)
++{
++	const uint32_t bit = 1u << layer;
++	return !(clear & bit) && ((set & bit) || !(set | clear));
++}
++
+ void
+ IOMobileFramebuffer::present(const uint8_t * swap)
+ {
+@@ -1250,10 +1259,14 @@
+ 	}
+ 	unsigned slot = (fSwapFirst + fSwapsWaiting) % SWAP_QUEUE;
+ 
+-	memcpy(fSwap[slot], swap, SWAP_SIZE);
++	static_assert(SWAP_LAYERS_CLEARED + 4 <= SWAP_KEEP && SWAP_KEEP <= SWAP_SIZE, "swap header");
++	memcpy(fSwap[slot], swap, SWAP_KEEP);
++	const uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
++	const uint32_t clear = swapWord(swap, SWAP_LAYERS_CLEARED);
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+ 		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
+ 
++		if (!fb_layer_update(set, clear, layer)) sid = 0;
+ 		fSwapSurfaces[slot][layer] = sid != 0 ? MiniIOSurfaceCopy(sid) : NULL;
+ 		if (fSwapSurfaces[slot][layer] != NULL) {
+ 			/* Keep IOSurfaceIsInUse() true until presenter() finishes scanout()/drawLayer(). */
+@@ -1278,16 +1291,15 @@
+ void
+ IOMobileFramebuffer::presenter(void)
+ {
+-	static uint8_t swap[SWAP_SIZE];         /* (one thread) */
+-	MiniIOSurface * surfaces[SWAP_LAYERS];
+-
+ 	for (;;) {
+ 		IOLockLock(fSwapLock);
+ 		while (fSwapsWaiting == 0) {
+ 			IOLockSleep(fSwapLock, fSwap, THREAD_UNINT);
+ 		}
+-		memcpy(swap, fSwap[fSwapFirst], SWAP_SIZE);
+-		memcpy(surfaces, fSwapSurfaces[fSwapFirst], sizeof(surfaces));
++		/* Only this consumer advances fSwapFirst, after show and release.
++		 * Producers append at first + waiting and cannot reuse this slot. */
++		const uint8_t *swap = fSwap[fSwapFirst];
++		MiniIOSurface **surfaces = fSwapSurfaces[fSwapFirst];
+ 		IOLockUnlock(fSwapLock);
+ 		show(swap, surfaces);
+ 		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+@@ -1419,7 +1431,6 @@
+ 		const bool pipeWanted = (gScanZcPipe == 1u) || (gScanZcPipe >= 2u && hakios_dada_scanout_zc_slot_count() >= 3u);
+ 		const bool usePipe = fRetireStarted && pipeWanted;
+ 
+-		if (!drainScanRetire()) return false;
+ 		uint64_t flipBegan = mach_absolute_time();
+ 		if (fIsland.h != 0 && s->pixels() != NULL &&
+ 		    s->info.bytesPerRow >= (uint32_t) (fIsland.x0 + fIsland.w) * 4u) {
+@@ -1488,7 +1499,6 @@
+ 		}
+ 		return true;
+ 	}
+-	if (!drainScanRetire()) return false;
+ 	if ((buffer = hakios_dada_scanout_buffer(bytes)) == NULL) return false;
+ 	/*
+ 	 * What the GPU drew is in memory and not in this processor's cache, which may still hold lines of the surface
+@@ -1597,6 +1607,18 @@
+ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+ {
+ 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
++	const uint32_t cleared = swapWord(swap, SWAP_LAYERS_CLEARED);
++	for (unsigned i = 0; i < SWAP_LAYERS; ++i) {
++		uint32_t sid = swapWord(swap, SWAP_SURFACE(i));
++		if (sid && fb_layer_update(set, cleared, i) &&
++		    (!surfaces[i] || surfaces[i]->sid != sid)) {
++			static uint32_t missing;
++			if (++missing <= 4 || !(missing & 63))
++				redwood_tl("v77 missing swap=%u layer=%u sid=%u count=%u\n",
++				    swapWord(swap, SWAP_ID), i, sid, missing);
++			return;
++		}
++	}
+ 	uint32_t observed[SWAP_LAYERS] = {};
+ 	uint64_t began = mach_absolute_time(), nanos, ready, shown, drawn;
+ 	const uint64_t traceStart = gVSyncTrace && traceTouch(began) ? began : 0;
+@@ -1710,7 +1732,6 @@
+ 		}
+ 	}
+ 	fLastFrame = began;
+-	uint32_t cleared = swapWord(swap, SWAP_LAYERS_CLEARED);
+ 	report = fSwapsShown < 8;
+ 	if (report) {
+ 		IOLog("MiniIOMobileFramebuffer: swap %u (#%u): surfaces %u %u %u %u, layers set 0x%x cleared 0x%x\n",
+@@ -1722,6 +1743,18 @@
+ 	 * overlay swaps retain previously committed layers, and generalize single-layer zero-copy
+ 	 * scanout to any active slot (not just layer 0).
+ 	 */
++	/* Acquire replacements before changing the first layer. A failed lookup
++	 * must not expose a previous desktop layer through a partial commit. */
++	MiniIOSurface *staged[SWAP_LAYERS] = {};
++	for (unsigned i = 0; i < SWAP_LAYERS; ++i) {
++		if (!surfaces[i] || surfaces[i] == fRetained[i].surface) continue;
++		staged[i] = MiniIOSurfaceCopy(surfaces[i]->sid);
++		if (staged[i] != surfaces[i]) {
++			for (unsigned j = 0; j <= i; ++j) if (staged[j]) MiniIOSurfaceDrop(staged[j]);
++			IOLockUnlock(fLock);
++			return;
++		}
++	}
+ 	int singleIdx = -1;
+ 	unsigned activeCount = 0;
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+@@ -1732,12 +1765,11 @@
+ 				MiniIOSurfaceDrop(fRetained[layer].surface);
+ 			}
+ 			bzero(&fRetained[layer], sizeof(fRetained[layer]));
+-		} else if (inSid != 0u) {
+-			MiniIOSurface * nextSurf = surfaces[layer] != NULL ? MiniIOSurfaceCopy(surfaces[layer]->sid) : NULL;
+-			if (fRetained[layer].surface != NULL) {
+-				MiniIOSurfaceDrop(fRetained[layer].surface);
+-			}
+-			fRetained[layer].surface = nextSurf;
++		} else if (inSid != 0u && fb_layer_update(set, cleared, layer)) {
++			if (staged[layer]) {
++				if (fRetained[layer].surface) MiniIOSurfaceDrop(fRetained[layer].surface);
++				fRetained[layer].surface = staged[layer];
++			}
+ 			fRetained[layer].sid = inSid;
+ 			memcpy(fRetained[layer].src, swap + SWAP_SOURCE(layer), sizeof(fRetained[layer].src));
+ 			memcpy(fRetained[layer].dst, swap + SWAP_DEST(layer), sizeof(fRetained[layer].dst));
+@@ -1753,13 +1785,16 @@
+ 		const bool fullDst = (d[0] == 0 && d[1] == 0 &&
+ 		    ((d[2] == 0 && d[3] == 0) || ((uint32_t) d[2] == fWidth && (uint32_t) d[3] == fHeight)));
+ 		if (fullDst) {
++			/* Finish the previous flip BEFORE the final fence check. Retiring
++			 * can sleep for a whole refresh and admit a newer submission. */
++			if (!drainScanRetire()) { IOLockUnlock(fLock); return; }
+ 			/* A newer draw may arrive between the layer waits and presentation.
+ 			 * Recheck only input surfaces. A delayed frame cannot spend a second
+ 			 * wait budget under fLock or fall through to the CPU copy path. */
+ 			MiniIOSurface *candidate = fRetained[singleIdx].surface;
+-			if (candidate == surfaces[singleIdx] && candidate->splashSlot >= 0) {
++			if (candidate != NULL) {
+ 				const uint32_t latest = __atomic_load_n(&candidate->drawn, __ATOMIC_ACQUIRE);
+-				if (latest != observed[singleIdx]) {
++				if (latest != observed[singleIdx] || candidate != surfaces[singleIdx]) {
+ 					++fScanRetried;
+ 					if (!MiniIOSurfaceDrawn(candidate, 0)) {
+ 						++fScanPreempted;
+@@ -2248,10 +2283,8 @@
+ 			 * masks of the layers set and cleared all sit 0x48 further on (kern_SwapBegin/SwapSetLayer in
+ 			 * IOMobileFramebuffer.framework). Seen from there it is the old one.
+ 			 */
+-			uint8_t old[SWAP_SIZE];
+-
+-			memcpy(old, (const uint8_t *) args->structureInput + SWAP26_SHIFT, SWAP_SIZE);
+-			fOwner->present(old);
++			static_assert(SWAP26_SHIFT + SWAP_SIZE <= SWAP26_SIZE, "shifted swap");
++			fOwner->present((const uint8_t *)args->structureInput + SWAP26_SHIFT);
+ 			return kIOReturnSuccess;
+ 		}
+ 		fOwner->present((const uint8_t *) args->structureInput);

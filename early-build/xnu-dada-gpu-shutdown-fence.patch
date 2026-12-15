@@ -1,0 +1,73 @@
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -25,6 +25,7 @@
+ #include <libkern/libkern.h>
+ #include <mach/mach_types.h>
+ #include <mach/vm_param.h>
++#include <os/atomic_private.h>
+ #include <pexpert/pexpert.h>
+ #include <sys/redwood_input.h>
+ #include <sys/systm.h>
+@@ -1963,6 +1964,7 @@
+ extern uint32_t gpu_log;
+ 
+ static bool kept;
++static bool fence_pages_published;
+ static uint32_t fence;                  /* the number of the last submission */
+ 
+ /*
+@@ -2008,6 +2010,17 @@
+ hakios_dada_gpu_ready(void)
+ {
+ 	return kept;
++}
++
++/*
++ * The completion page stays mapped until the kernel leaves, including after
++ * dada_gpu_stop() has closed the hardware to new work.
++ */
++bool hakios_dada_gpu_fences_published(void);
++bool
++hakios_dada_gpu_fences_published(void)
++{
++	return os_atomic_load(&fence_pages_published, acquire);
+ }
+ 
+ static void
+@@ -3354,6 +3367,7 @@
+ 				dada_gpu_report("the first submission");
+ 			}
+ 		}
++		os_atomic_store(&fence_pages_published, true, release);
+ 		say("THE GPU STAYS ON for the system to draw with: the service RedwoodGPU\n");
+ 		RedwoodGPUStart();
+ 		say("done\n");
+--- a/bsd/dev/redwood_adreno.c
++++ b/bsd/dev/redwood_adreno.c
+@@ -3158,6 +3158,7 @@
+ 
+ /* dada (bsd/dev/hakios_dada_gpu.c): its Adreno 830, when it is the one kept, answers for all of the below */
+ extern bool hakios_dada_gpu_ready(void);
++extern bool hakios_dada_gpu_fences_published(void);
+ extern bool dada_gpu_parameter(uint32_t which, uint64_t *value);
+ extern uint64_t dada_gpu_address(uint64_t size);
+ extern void dada_gpu_address_free(uint64_t address, uint64_t size);
+@@ -3575,11 +3576,15 @@
+ bool
+ redwood_gpu_done(uint32_t fence)
+ {
++	/* A fence belongs to the GPU that published it, even during shutdown. */
++	if (hakios_dada_gpu_fences_published()) {
++		return dada_gpu_done(fence);
++	}
++	if (core_scratch.memory == 0) {
++		return fence == 0;
++	}
+ 	volatile uint32_t *word = (volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT);
+ 
+-	if (DADA) {
+-		return dada_gpu_done(fence);
+-	}
+ 	to_memory((vm_offset_t)word, 4);
+ 	return (int32_t)(*word - fence) >= 0;
+ }

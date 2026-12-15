@@ -1,0 +1,25 @@
+--- a/sched_prim.c
++++ b/sched_prim.c
+@@ -5212,9 +5212,19 @@
+ #if defined(ARM64_BOARD_CONFIG_BCM2837)
+ 						extern bool hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri);
+ 						int eff_pri = (thread->base_pri > thread->sched_pri) ? thread->base_pri : thread->sched_pri;
+-						if (!((idle_map & ~(1ULL << processor->cpu_id)) != 0 && thread->sched_pri < BASEPRI_RTQUEUES &&
+-						    hakios_should_override_idle_hint(processor->cpu_id,
+-						    non_avoided_idle_map != 0 ? non_avoided_idle_map : idle_map, eff_pri))) {
++						if (!(idle_map & ~(1ULL << processor->cpu_id)) ||
++						    thread->sched_pri >= BASEPRI_RTQUEUES) return processor;
++						/* The full search gives perfcontrol first refusal.  Use the
++						 * combined path only if it cannot alter that decision. */
++						if (pset->perfcontrol_cpu_migration_bitmask == 0 &&
++						    (idle_map & pset->perfcontrol_cpu_preferred_bitmask) == 0) {
++							extern int hakios_resolve_idle_hint(int, uint64_t, int, int *);
++							assert((idle_map & pset->pending_AST_URGENT_cpu_mask) == 0);
++							int resolved = hakios_resolve_idle_hint(processor->cpu_id, idle_map,
++							    eff_pri, &pset->cpu_preferred_last_chosen);
++							if (resolved >= 0) return processor_array[resolved];
++						} else if (!hakios_should_override_idle_hint(processor->cpu_id,
++						    non_avoided_idle_map != 0 ? non_avoided_idle_map : idle_map, eff_pri)) {
+ 							return processor;
+ 						}
+ #else

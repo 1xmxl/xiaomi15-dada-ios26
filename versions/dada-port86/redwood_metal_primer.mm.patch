@@ -1,0 +1,20 @@
+--- a/redwood_metal_primer.mm
++++ b/redwood_metal_primer.mm
+@@ -317,7 +317,7 @@
+         }
+         logLine("worker finished cleanly in %llu ms (cache=%s)",
+                 (unsigned long long)(monotonicMs() - t0),
+-                m2vDir.empty() ? "/private/var/mobile/Library/Caches/RedwoodMetal/m2v" : m2vDir.c_str());
++                m2vDir.empty() ? "/private/var/mobile/Library/Caches/com.redwood.m2v-shared/m2v" : m2vDir.c_str());
+     }
+     return 0;
+ }
+@@ -352,7 +352,7 @@
+     }
+ 
+     const std::string m2vDir = opt.cacheRoot.empty()
+-        ? std::string("/private/var/mobile/Library/Caches/RedwoodMetal/m2v")
++        ? std::string("/private/var/mobile/Library/Caches/com.redwood.m2v-shared/m2v")
+         : (opt.cacheRoot + "/m2v");
+ 
+     if (opt.delaySec > 0u) {

@@ -1,0 +1,478 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -278,6 +278,7 @@
+  * release onto dedicated latchReaper thread whenever >= 3 splash slots are available.
+  * 0 = synchronous wait_latch; 1 = force async latchReaper.
+  */
++static TUNABLE(uint32_t, gClearOnPresent, "fb_clear_on_present", 0);
+ static TUNABLE(uint32_t, gScanZcPipe, "dadascan_zc_pipe", 2);
+ /* K90 geometry on the logical canvas. Dada zero-copy stores. */
+ static TUNABLE(uint32_t, gFBIsland, "fb_island", 1);
+@@ -341,6 +342,7 @@
+ 
+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
++struct fb_comp_layer;
+ struct RowJob;
+ 
+ static inline bool
+@@ -365,7 +367,7 @@
+ fb_swap_wait_is_pending(uint32_t swap_id, uint32_t latched_id, uint32_t presented_id,
+     uint32_t zc_slots, int32_t enabled, bool panel_off, bool shutting_down)
+ {
+-	if (enabled == 0 || zc_slots < 3u || panel_off || shutting_down || swap_id == 0u) {
++	if (enabled == 0 || zc_slots < 2u || (zc_slots == 2u && gScanZcPipe != 1u) || panel_off || shutting_down || swap_id == 0u) {
+ 		return false;
+ 	}
+ 	/* Never stall on orphan/unsubmitted swap_ids (SwapBegin without SwapEnd). */
+@@ -445,6 +447,53 @@
+ 	}
+ }
+ 
++static inline int
++fb_find_single_active_layer_w33(const uint32_t sids[SWAP_LAYERS], const bool has_surface[SWAP_LAYERS])
++{
++	int singleIdx = -1;
++	unsigned activeCount = 0u;
++
++	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
++		if (sids[layer] != 0u) {
++			activeCount++;
++			singleIdx = (int) layer;
++		}
++	}
++	if (activeCount != 1u || singleIdx < 0 || !has_surface[singleIdx]) {
++		return -1;
++	}
++	return singleIdx;
++}
++
++static inline bool
++fb_rect_is_fullscreen_w33(const int32_t src[4], const int32_t dst[4],
++    uint32_t surf_w, uint32_t surf_h, uint32_t disp_w, uint32_t disp_h)
++{
++	if (surf_w == 0u || surf_h == 0u || disp_w == 0u || disp_h == 0u) {
++		return false;
++	}
++	if (src[2] > 0 && src[3] > 0) {
++		if (src[0] != 0 || src[1] != 0 || (uint32_t) src[2] != surf_w || (uint32_t) src[3] != surf_h) {
++			return false;
++		}
++	}
++	if (dst[2] > 0 && dst[3] > 0) {
++		if (dst[0] != 0 || dst[1] != 0 || (uint32_t) dst[2] != disp_w || (uint32_t) dst[3] != disp_h) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static inline bool
++fb_should_flush_layer_w33(uint32_t cached_sid, uint32_t cached_drawn, uint32_t cached_d0, uint32_t cached_d1,
++    uint32_t cur_sid, uint32_t cur_drawn, uint32_t cur_d0, uint32_t cur_d1)
++{
++	if (cur_drawn == 0u) {
++		return false;
++	}
++	return cached_sid != cur_sid || cached_drawn != cur_drawn || cached_d0 != cur_d0 || cached_d1 != cur_d1;
++}
+ static inline bool
+ fb_should_wait_stale_w33(uint32_t updated_mask, unsigned layer)
+ {
+@@ -616,6 +665,17 @@
+ 	void presenter(void);
+ 	static void presenterMain(void * self, wait_result_t result);
+ 	void reportFrameTimes(void);
++	uint32_t *      fCompRow;               /* cached row buffer for multi-layer/YUV panel compositing */
++	uint32_t *      fHelperCompRow[7];      /* v58-w33: per-helper cached row buffers for parallel multi-layer compositing */
++	struct {
++		uint32_t sid;
++		uint32_t drawn;
++		uint32_t drawnOn[2];
++	}               fFlushed[SWAP_LAYERS];  /* v58-w33: presenter-only cache of last D-cache-flushed GPU fences */
++	uint32_t        fLayerDrawnOkMask;      /* v58-w33: presenter-only bitmask of layers where MiniIOSurfaceDrawn succeeded */
++	bool showLayers(const uint8_t * swap, MiniIOSurface ** surfaces, uint32_t set,
++	    bool report, uint32_t * layersOut, MiniIOSurface ** recordedOut);
++	void compositeRows(const struct RowJob * job, uint32_t stripeIdx, uint32_t stripeCount, uint32_t * compRow);
+ 	void drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
+ 	void drawRows(const struct RowJob * job, int32_t y0, int32_t y1, uint32_t * blendRow);
+ 	bool runRows(const struct RowJob &job);
+@@ -653,12 +713,12 @@
+ 	}               fCommitted[SWAP_LAYERS];        /* v58-w33: persistent incremental IOMFB layer table */
+ 	uint32_t        fCommittedSid[SWAP_LAYERS];     /* lock-free mirror of fCommitted[l].geom.sid for pre-lock copy */
+ 
+-	struct fb_island_mask fIsland;
++	struct fb_island_mask fIsland, fPanelIsland;
+ 	void initIslandMask(void);
+ 	void latchReaper(void);
+ 	static void latchReaperMain(void * self, wait_result_t result);
+ 	bool drainScanRetire(void);
+-	bool scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst, uint32_t swapID, bool *pending);
++	int scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst, uint32_t swapID, bool *pending);
+ };
+ 
+ OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
+@@ -892,6 +952,11 @@
+ 	}
+ 	fColumn = IONewZero(uint32_t, fPanelWidth);
+ 	fColumnWeight = IONewZero(uint16_t, fPanelWidth);
++	fCompRow = IONewZero(uint32_t, fPanelWidth);
++	for (unsigned i = 0; i + 1 < fThreads && i < 7u; i++) {
++		fHelperCompRow[i] = IONewZero(uint32_t, fPanelWidth);
++	}
++	if (fCompRow == NULL || fColumn == NULL || fColumnWeight == NULL) return false;
+ 	fDiff = gDiff != 0;
+ 	fDiffLeft = fDiffTop = ~0u;
+ 	IOLog("MiniIOMobileFramebuffer: display %ux%u on a panel of %ux%u (%u bytes per row)\n", fWidth, fHeight,
+@@ -1125,6 +1190,9 @@
+ }
+ 
+ struct RowJob {
++	uint8_t scanout_mode;
++	const struct fb_comp_layer *comp_layers;
++	uint32_t comp_count;
+ 	uint8_t *      scanout;
+ 	ScanoutRowHistory *scanoutHistory;
+ 	uint32_t *scanoutCopiedRows;
+@@ -1278,12 +1346,16 @@
+ 		done = fb->fHelperGeneration;
+ 		job = fb->fHelperJob;
+ 		IOLockUnlock(fb->fHelperLock);
+-		/* share index + 1 of fThreads (the presenter takes share 0) */
+-		rows = job->py1 - job->py0;
+-		y0 = job->py0 + (int32_t) ((int64_t) rows * (index + 1) / fb->fThreads);
+-		y1 = job->py0 + (int32_t) ((int64_t) rows * (index + 2) / fb->fThreads);
+-		blend = fb->fHelperBlend[index];
+-		fb->drawRows(job, y0, y1, blend);
++		if (job->scanout_mode == 3u) {
++			fb->compositeRows(job, index + 1u, fb->fThreads, fb->fHelperCompRow[index]);
++		} else {
++			/* share index + 1 of fThreads (the presenter takes share 0) */
++			rows = job->py1 - job->py0;
++			y0 = job->py0 + (int32_t) ((int64_t) rows * (index + 1) / fb->fThreads);
++			y1 = job->py0 + (int32_t) ((int64_t) rows * (index + 2) / fb->fThreads);
++			blend = fb->fHelperBlend[index];
++			fb->drawRows(job, y0, y1, blend);
++		}
+ 		IOLockLock(fb->fHelperLock);
+ 		fb->fHelpersBusy--;
+ 		if (fb->fHelpersBusy == 0) {
+@@ -1305,7 +1377,7 @@
+ 	int32_t dx = dst[0], dy = dst[1], dw = dst[2], dh = dst[3];
+ 	int32_t px0, py0, px1, py1, cx0, cx1;
+ 	bool filter = gFilter != 0;
+-	RowJob job;
++	RowJob job = {};
+ 
+ 	if (sw <= 0 || sh <= 0) {
+ 		sx = sy = 0;
+@@ -1549,6 +1621,7 @@
+ {
+ 	uint32_t zcSlots = fScan ? hakios_dada_scanout_zc_slot_count() : 0u;
+ 	int32_t en = __atomic_load_n(&gFBSwapWaitEnabled, __ATOMIC_RELAXED);
++	if (zcSlots == 2u && (!fRetireStarted || fRetireLock == NULL)) en = 0;
+ 	bool panelOff = hakios_dada_panel_is_off();
+ 	bool shuttingDown = false;
+ 	uint32_t latched = __atomic_load_n(&fLastLatchedSwapID, __ATOMIC_ACQUIRE);
+@@ -1826,7 +1899,7 @@
+ 		moreWaiting = (fSwapsWaiting != 0);
+ 		IOLockWakeup(fSwapLock, &fSwapsWaiting, true);
+ 		IOLockUnlock(fSwapLock);
+-		if (!moreWaiting) {
++		if (gClearOnPresent != 0 && !moreWaiting) {
+ 			MiniIOSurfaceClearKept();       /* defer pool cleanup when another swap is already queued */
+ 		}
+ 	}
+@@ -1838,6 +1911,7 @@
+ 	struct fb_island_shape shape;
+ 	int32_t x0 = 0, y0 = 0, w = 0, h = 0;
+ 
++	bzero(&fPanelIsland, sizeof(fPanelIsland));
+ 	bzero(&fIsland, sizeof(fIsland));
+ 	if (gFBIsland == 0u) {
+ 		return;
+@@ -1851,6 +1925,13 @@
+ 		return;
+ 	}
+ 	fb_island_build(&fIsland, &shape, fWidth, fHeight, fWidth, fHeight, x0, y0, w, h, (uint8_t *) (void *) store);
++	if (fb_island_box(&shape, fWidth, fHeight, fPanelWidth, fPanelHeight, &x0, &y0, &w, &h)) {
++		uint64_t *panelStore = IONew(uint64_t, (fb_island_bytes(w, h) + 7u) / 8u);
++		if (panelStore != NULL) {
++			fb_island_build(&fPanelIsland, &shape, fWidth, fHeight, fPanelWidth, fPanelHeight,
++			    x0, y0, w, h, (uint8_t *)(void *)panelStore);
++		}
++	}
+ 	IOLog("MiniIOMobileFramebuffer: resting Dynamic Island mask %dx%d at %d,%d (fb_island=%u)\n",
+ 	    fIsland.w, fIsland.h, fIsland.x0, fIsland.y0, gFBIsland);
+ }
+@@ -1931,7 +2012,7 @@
+  * dada: the surface shown by the display controller from a buffer of its own, if it can be: 32 bits a pixel, one
+  * plane, of the display's whole size. False: it is drawn onto the panel as before.
+  */
+-bool
++int
+ IOMobileFramebuffer::scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst, uint32_t swapID, bool *pending)
+ {
+ 	uint32_t bytes = s->info.bytesPerRow * s->info.height;
+@@ -1945,7 +2026,7 @@
+ 		const bool pipeWanted = (gScanZcPipe == 1u) || (gScanZcPipe >= 2u && hakios_dada_scanout_zc_slot_count() >= 3u);
+ 		const bool usePipe = fRetireStarted && pipeWanted;
+ 
+-		if (!drainScanRetire()) return false;
++		if (!drainScanRetire()) return -1;
+ 		uint64_t flipBegan = mach_absolute_time();
+ 		if (fIsland.h != 0 && s->pixels() != NULL &&
+ 		    s->info.height >= (uint32_t)(fIsland.y0 + fIsland.h) &&
+@@ -1963,7 +2044,7 @@
+ 			held = MiniIOSurfaceCopy(s->sid);
+ 			if (held != s) {
+ 				if (held != NULL) MiniIOSurfaceDrop(held);
+-				return false;
++				return -1;
+ 			}
+ 			MiniIOSurfaceSetKernelUse(held, 1);
+ 		}
+@@ -1976,7 +2057,7 @@
+ 				MiniIOSurfaceSetKernelUse(held, -1);
+ 				MiniIOSurfaceDrop(held);
+ 			}
+-			return false;
++			return -1;
+ 		}
+ 		fScanCopying += mach_absolute_time() - flipBegan;
+ 		MiniIOSurface * prev = NULL;
+@@ -2018,8 +2099,8 @@
+ 		}
+ 		return true;
+ 	}
+-	if (!drainScanRetire()) return false;
+-	if ((buffer = hakios_dada_scanout_buffer(bytes)) == NULL) return false;
++	if (!drainScanRetire()) return -1;
++	if ((buffer = hakios_dada_scanout_buffer(bytes)) == NULL) return hakios_dada_scanout_pending() ? -1 : 0;
+ 	/*
+ 	 * What the GPU drew is in memory and not in this processor's cache, which may still hold lines of the surface
+ 	 * from before -- the zeros it was made with, or the last frame copied out of it -- and a copy would read those:
+@@ -2095,7 +2176,7 @@
+ 		fGraphics = true;
+ 	}
+ 	if (!hakios_dada_scanout_show(s->info.bytesPerRow, s->info.width, s->info.height)) {
+-		return false;
++		return -1;
+ 	}
+ 	if (fScanLiveSurface != NULL) {
+ 		fScanDeferred = fScanLiveSurface;
+@@ -2110,6 +2191,37 @@
+ }
+ 
+ /* A swap's surfaces onto the panel, once the GPU is done with them. */
++static void
++surfaceMemoryWriteBack(const void * from, vm_size_t bytes)
++{
++	for (uintptr_t line = (uintptr_t) from & ~(uintptr_t) 63; line < (uintptr_t) from + bytes; line += 64) {
++		__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++static void
++MiniIOSurfaceFlushPixels(MiniIOSurface * surface)
++{
++	if (surface != NULL && surface->client == NULL && surface->splashMem == NULL && surface->kpixels != NULL &&
++	    surface->info.allocSize != 0) {
++		surfaceMemoryWriteBack(surface->kpixels, surface->info.allocSize);
++	}
++}
++
++#include "MiniFramebufferYuv.inc"
++
++void
++IOMobileFramebuffer::compositeRows(const RowJob * job, uint32_t stripeIdx, uint32_t stripeCount, uint32_t * compRow)
++{
++	if (job == NULL || job->comp_layers == NULL || job->comp_count == 0u || compRow == NULL) {
++		return;
++	}
++	fbCompositeLayersStripe(fBase, fPanelWidth, fPanelHeight, fRowBytes, compRow,
++	    job->comp_layers, job->comp_count, stripeIdx, stripeCount);
++}
++
++
+ static inline uint32_t
+ fb_stale_wait_budget_ms(uint32_t hz, uint32_t stale_streak)
+ {
+@@ -2270,104 +2382,83 @@
+ 		    swapWord(swap, SWAP_ID), fSwapsShown, swapWord(swap, SWAP_SURFACE(0)), swapWord(swap, SWAP_SURFACE(1)),
+ 		    swapWord(swap, SWAP_SURFACE(2)), swapWord(swap, SWAP_SURFACE(3)), set, cleared);
+ 	}
+-	int singleIdx = -1;
+-	unsigned activeCount = 0;
+-	struct fb_layer_geom resolved[SWAP_LAYERS];
+-	for (unsigned l=0; l<SWAP_LAYERS; ++l) {
+-		resolved[l].sid = swapWord(swap, SWAP_SURFACE(l));
+-		memcpy(resolved[l].src, swap + SWAP_SOURCE(l), sizeof(resolved[l].src));
+-		memcpy(resolved[l].dst, swap + SWAP_DEST(l), sizeof(resolved[l].dst));
+-		if (resolved[l].sid != 0u) {
+-			activeCount++;
+-			singleIdx = (int)l;
+-		}
+-	}
+-	bool scanned = false;
+-	if (fScan && activeCount == 1u && singleIdx >= 0 && surfaces[singleIdx] != NULL) {
+-		const int32_t * d = resolved[singleIdx].dst;
+-		const bool fullDst = (d[0] == 0 && d[1] == 0 &&
+-		    ((d[2] == 0 && d[3] == 0) || ((uint32_t) d[2] == fWidth && (uint32_t) d[3] == fHeight)));
+-		if (fullDst) {
+-			scanned = scanout(surfaces[singleIdx], resolved[singleIdx].src, resolved[singleIdx].dst, swapWord(swap, SWAP_ID), pending);
+-		}
+-	}
+-	if (fScan && !scanned) {
+-		if (fb_log_cpu_copy_w29(fScanCopied++, gFBTrace)) {
+-			IOLog("MiniIOMobileFramebuffer: swap %u is copied by the CPU (surfaces %u %u %u %u)\n", swapWord(swap, SWAP_ID),
+-			    resolved[0].sid, resolved[1].sid, resolved[2].sid, resolved[3].sid);
+-		}
+-		if (!drainScanRetire() || !hakios_dada_scanout_panel()) {
+-			if (gTouchLat) {
+-				redwood_tl("tl: scanout skipped swap %u while flip pending\n", swapWord(swap, SWAP_ID));
+-			}
++	if (fScan && hakios_dada_panel_is_off()) {
++		fStatLost++;
++		IOLockUnlock(fLock);
++		return;
++	}
++	uint32_t ids[SWAP_LAYERS];
++	bool has[SWAP_LAYERS];
++	for (unsigned l = 0; l < SWAP_LAYERS; ++l) {
++		ids[l] = swapWord(swap, SWAP_SURFACE(l));
++		has[l] = surfaces[l] != NULL;
++		if (ids[l] != 0 && !has[l]) {
+ 			IOLockUnlock(fLock);
+ 			return;
+ 		}
+-		if (fScanLiveSurface != NULL) {
+-			MiniIOSurfaceSetKernelUse(fScanLiveSurface, -1);
+-			MiniIOSurfaceDrop(fScanLiveSurface);
+-			fScanLiveSurface = NULL;
+-		}
+-	}
+-	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+-		uint32_t sid = resolved[layer].sid;
+-		const int32_t * src = resolved[layer].src;
+-		const int32_t * dst = resolved[layer].dst;
+-		MiniIOSurface * s = surfaces[layer];
+-
+-		layers |= sid != 0 ? 1u << layer : 0;
+-		if (scanned) {
+-			if ((int) layer == singleIdx) {
+-				recorded = s;
+-				fGraphics = true;
+-			}
+-			continue;
+-		}
+-		/* the frames' surfaces: is it a few, in turn? */
+-		for (unsigned i = 0; layer == 0 && sid != 0 && i < 8; i++) {
+-			if (fStatSurfaces[i] == 0 || fStatSurfaces[i] == sid) {
+-				fStatSurfaces[i] = sid;
+-				break;
+-			}
+-		}
+-		if (sid == 0) {
+-			/* the bottom layer taken away with no other active layer: clear screen */
+-			if (layer == 0 && activeCount == 0u && ((set & 1) || (cleared & 1)) && fGraphics) {
+-				/*
+-				 * Plain aligned stores, not bzero: the panel's memory is device memory under the phone's
+-				 * hypervisor, and bzero's DC ZVA and unaligned stores fault there ("Unaligned kernel data
+-				 * abort" in IOMobileFramebuffer::show, the first time SpringBoard dropped the bottom layer).
+-				 */
+-				for (uint32_t y = 0; y < fPanelHeight; y++) {
+-					volatile uint64_t *row = (volatile uint64_t *) (fBase + (size_t) y * fRowBytes);
+-
+-					for (uint32_t x = 0; x < fPanelWidth / 2; x++) {
+-						row[x] = 0;
+-					}
++	}
++	const int singleIdx = fb_find_single_active_layer_w33(ids, has);
++	bool scanned = false;
++	if (fScan && singleIdx >= 0) {
++		MiniIOSurface *s = surfaces[singleIdx];
++		int32_t src[4], dst[4];
++		memcpy(src, swap + SWAP_SOURCE(singleIdx), sizeof(src));
++		memcpy(dst, swap + SWAP_DEST(singleIdx), sizeof(dst));
++		if (fb_rect_is_fullscreen_w33(src, dst, s->info.width, s->info.height, fWidth, fHeight)) {
++			int status = scanout(s, src, dst, swapWord(swap, SWAP_ID), pending);
++			if (status < 0 && !hakios_dada_panel_is_off()) {
++				IOLockUnlock(fLock);
++				IOLockLock(fSwapLock);
++				bool superseded = fSwapsWaiting > 1;
++				IOLockUnlock(fSwapLock);
++				IOLockLock(fLock);
++				if (!superseded && fScan && !hakios_dada_panel_is_off()) {
++					status = scanout(s, src, dst, swapWord(swap, SWAP_ID), pending);
+ 				}
+ 			}
+-			continue;
+-		}
+-		if (report) {
+-			IOLog("MiniIOMobileFramebuffer: swap %u layer %u: surface %u%s (%ux%u '%c%c%c%c') "
+-			    "from %d,%d %dx%d to %d,%d %dx%d, layers set 0x%x\n", swapWord(swap, SWAP_ID), layer, sid,
+-			    s ? "" : " MISSING", s ? s->info.width : 0, s ? s->info.height : 0,
+-			    s ? (int) (s->info.pixelFormat >> 24 & 0xff) : '?', s ? (int) (s->info.pixelFormat >> 16 & 0xff) : '?',
+-			    s ? (int) (s->info.pixelFormat >> 8 & 0xff) : '?', s ? (int) (s->info.pixelFormat & 0xff) : '?',
+-			    src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3], set);
+-		}
+-		if (s == NULL) {
+-			continue;
+-		}
+-		if (s->info.bytesPerElement == 4 && s->info.planeCount == 0) {
+-			if (!fGraphics) {
+-				/* the first picture: the kernel's text console must stop drawing over it */
+-				fGraphics = true;
+-				PE_initialize_console(NULL, kPEGraphicsMode);
+-			}
+-			drawLayer(s, src, dst);
+-			if (layer == 0 || recorded == NULL) {
+-				recorded = s;   /* (recorded once the frame is in the panel's memory: see below) */
++			if (status < 0) {
++				fStatLost++;
++				IOLockUnlock(fLock);
++				return;
++			}
++			scanned = status > 0;
++		}
++	}
++	if (scanned) {
++		layers = 1u << singleIdx;
++		recorded = surfaces[singleIdx];
++		bzero(fFlushed, sizeof(fFlushed));
++	} else {
++		if (fScan && (!drainScanRetire() || !hakios_dada_scanout_wait_latch(12000))) {
++			IOLockUnlock(fLock);
++			return;
++		}
++		if (fScan && fb_log_cpu_copy_w29(fScanCopied++, gFBTrace)) {
++			IOLog("MiniIOMobileFramebuffer: swap %u is copied by the CPU (surfaces %u %u %u %u)\n",
++			    swapWord(swap, SWAP_ID), ids[0], ids[1], ids[2], ids[3]);
++		}
++		/* Each referenced surface passed MiniIOSurfaceDrawn above. */
++		fLayerDrawnOkMask = 0u;
++		for (unsigned l = 0; l < SWAP_LAYERS; ++l) if (has[l]) fLayerDrawnOkMask |= 1u << l;
++		if (!showLayers(swap, surfaces, set | (cleared & 1u), report, &layers, &recorded)) {
++			IOLockUnlock(fLock);
++			return;
++		}
++		if (fPanelIsland.h > 0 && fRowBytes >= fPanelWidth * 4u) {
++			for (int32_t y = fPanelIsland.y0; y < fPanelIsland.y0 + fPanelIsland.h; ++y) {
++				fb_island_row_zc(&fPanelIsland, y, (uint32_t *)(void *)(fBase + (size_t)y * fRowBytes), false);
++			}
++		}
++		if (fScan) {
++			__asm__ volatile ("dsb sy" ::: "memory");
++			if (!hakios_dada_scanout_panel()) {
++				IOLockUnlock(fLock);
++				return;
++			}
++			if (fScanLiveSurface != NULL) {
++				MiniIOSurfaceSetKernelUse(fScanLiveSurface, -1);
++				MiniIOSurfaceDrop(fScanLiveSurface);
++				fScanLiveSurface = NULL;
+ 			}
+ 		}
+ 	}

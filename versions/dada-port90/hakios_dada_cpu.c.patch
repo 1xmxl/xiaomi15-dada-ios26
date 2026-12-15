@@ -1,0 +1,10 @@
+--- a/hakios_dada_cpu.c
++++ b/hakios_dada_cpu.c
+@@ -1,5 +1,6 @@
+ #define ufshc_v31_poke_dark_idle ((void (*)(void))0)
+-#define redwood_ufs_core0_stats ((void (*)(uint32_t *mode, uint32_t *fb, uint64_t *c4, uint64_t *cl5, uint64_t *sgi, uint64_t *tmr, uint64_t *err, uint64_t *stray, int64_t *last_err))0)
++extern void redwood_ufs_core0_stats(uint32_t *mode, uint32_t *fb, uint64_t *c4, uint64_t *cl5,
++    uint64_t *sgi, uint64_t *tmr, uint64_t *err, uint64_t *stray, int64_t *last_err) __attribute__((weak));
+ #define redwood_rm_fan_active_duty ((int (*)(void))0)
+ #define hakios_dada_camera_streaming ((bool (*)(void))0)
+ /*

@@ -1,0 +1,34 @@
+--- a/cpu87.c
++++ b/cpu87.c
+@@ -1,15 +1,6 @@
+ #define ufshc_v31_poke_dark_idle ((void (*)(void))0)
+ #define redwood_ufs_core0_stats ((void (*)(uint32_t *mode, uint32_t *fb, uint64_t *c4, uint64_t *cl5, uint64_t *sgi, uint64_t *tmr, uint64_t *err, uint64_t *stray, int64_t *last_err))0)
+ #define redwood_rm_fan_active_duty ((int (*)(void))0)
+-#define psci_smp_wfi_skips ((uint64_t (*)(void))0)
+-#define psci_smp_w27_stats ((void (*)(uint64_t *c0_den, uint64_t *c1_den, uint64_t *mb_skips))0)
+-#define psci_smp_w23_stats ((void (*)(uint64_t *short_c4_kept, uint64_t *sib_skips, uint64_t *cool_blocks))0)
+-#define psci_smp_idle_stats ((void (*)(uint64_t *c4, uint64_t *cl5, uint64_t *err, int64_t *last_err))0)
+-#define psci_smp_cl5_prime_gate_skips ((uint64_t (*)(void))0)
+-#define psci_smp_cl5_guard_stats ((void (*)(uint64_t *trips, uint32_t *bright))0)
+-#define psci_smp_cl5_detail_stats ((void (*)(uint64_t *c0_cl5, uint64_t *c1_cl5, uint64_t *denied, uint32_t *osi_active))0)
+-#define psci_smp_cl5_busy_skips ((uint64_t (*)(void))0)
+-#define hakios_psci_set_bright_cl5_inhibit ((void (*)(bool inhibit))0)
+ #define hakios_dada_camera_streaming ((bool (*)(void))0)
+ /*
+  * The Xiaomi 15's (dada, SM8750) CPU clocks. The CPUCP firmware sets them; Android asks it over SCMI (Arm's System
+@@ -1238,6 +1229,15 @@
+ extern bool hakios_dada_gpu_set_idle_bw(bool idle) __attribute__((weak));
+ extern bool hakios_dada_gpu_is_slumbering(void) __attribute__((weak));
+ extern bool hakios_dada_gpu_is_idle_bw(void) __attribute__((weak));
++extern uint64_t psci_smp_wfi_skips(void) __attribute__((weak));
++extern void psci_smp_w27_stats(uint64_t *c0_den, uint64_t *c1_den, uint64_t *mb_skips) __attribute__((weak));
++extern void psci_smp_w23_stats(uint64_t *short_c4_kept, uint64_t *sib_skips, uint64_t *cool_blocks) __attribute__((weak));
++extern void psci_smp_idle_stats(uint64_t *c4, uint64_t *cl5, uint64_t *err, int64_t *last_err) __attribute__((weak));
++extern uint64_t psci_smp_cl5_prime_gate_skips(void) __attribute__((weak));
++extern void psci_smp_cl5_guard_stats(uint64_t *trips, uint32_t *bright) __attribute__((weak));
++extern void psci_smp_cl5_detail_stats(uint64_t *c0_cl5, uint64_t *c1_cl5, uint64_t *denied, uint32_t *osi_active) __attribute__((weak));
++extern uint64_t psci_smp_cl5_busy_skips(void) __attribute__((weak));
++extern void hakios_psci_set_bright_cl5_inhibit(bool inhibit) __attribute__((weak));
+ extern bool hakios_dada_gpu_set_speed(uint32_t index);
+ 
+ 

@@ -1,0 +1,139 @@
+--- a/machine_routines_asm.s
++++ b/machine_routines_asm.s
+@@ -629,28 +629,118 @@
+     b.eq    \end_label
+ 
+ 2:
+-    /* If len is less than 16 bytes, just do a bytewise copy */
+-    cmp     \len, #16
+-    b.lt    4f
+-    sub     \len, \len, #16
+-
+-3:
+-    /* 16 bytes at a time */
++    /* 0..255 bytes. Keep every access in forward order, in the same
++     * recovery range and at the same width as the original copy. */
++    cmp     \len, #4
++    b.lo    8f
++    cmp     \len, #32
++    b.hs    5f
++    tbz     \len, #4, 1f
++4:
+     ldp     x3, x4, [\src], #16
+     stp     x3, x4, [\dst], #16
+-    subs    \len, \len, #16
+-    b.ge    3b
+-
+-    /* Fixup the len and test for completion */
+-    adds    \len, \len, #16
+-    b.eq    \end_label
+-
+-4:  /* Bytewise */
+-    subs    \len, \len, #1
++    subs    \len, \len, #17
++    b.lo    \end_label
++    b.eq    9f
++    cmp     \len, #3
++    b.lo    7f
++    add     \len, \len, #1
++1:
++    tbz     \len, #3, 6f
+     ldrb    w3, [\src], #1
+     strb    w3, [\dst], #1
+-    b.hi    4b
+-
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++6:
++0:
++    tbz     \len, #2, 6f
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++6:
++    tbz     \len, #1, 6f
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++6:
++    tbz     \len, #0, \end_label
++    b       9f
++5:
++    cmp     \len, #64
++    b.lo    3f
++5:
++    ldp     x3, x4, [\src], #16
++    stp     x3, x4, [\dst], #16
++    ldp     x5, x6, [\src], #16
++    stp     x5, x6, [\dst], #16
++    ldp     x3, x4, [\src], #16
++    stp     x3, x4, [\dst], #16
++    ldp     x5, x6, [\src], #16
++    stp     x5, x6, [\dst], #16
++    sub     \len, \len, #64
++    cmp     \len, #64
++    b.hs    5b
++    cbz     \len, \end_label
++    tbz     \len, #5, 2f
++3:
++    ldp     x3, x4, [\src], #16
++    stp     x3, x4, [\dst], #16
++    ldp     x5, x6, [\src], #16
++    stp     x5, x6, [\dst], #16
++    sub     \len, \len, #32
++    cbz     \len, \end_label
++2:
++    tbnz    \len, #4, 4b
++    cmp     \len, #2
++    b.lo    9f
++    b.eq    2f
++    tbnz    \len, #3, 1b
++    tbnz    \len, #2, 0b
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++2:
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++    b       \end_label
++7:
++    /* 2 or 3 bytes left, biased by -1 above. */
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++    tbnz    \len, #0, \end_label
++    b       9f
++8:
++    cbz     \len, \end_label
++    tbz     \len, #1, 9f
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
++    ldrb    w4, [\src], #1
++    strb    w4, [\dst], #1
++    tbz     \len, #0, \end_label
++9:
++    ldrb    w3, [\src], #1
++    strb    w3, [\dst], #1
+     //Fallthrough if copy finishes here.
+ .endm
+ 

@@ -1,0 +1,150 @@
+--- a/bsd/dev/redwood_input.c
++++ b/bsd/dev/redwood_input.c
+@@ -136,11 +136,15 @@
+ 
+ /* when a finger last touched the screen, in absolute time: the dada governor boosts the clocks for a while after (hakios_dada_cpu.c) */
+ uint64_t redwood_touch_last;
++uint64_t redwood_touch_activity; /* real and replayed touch, for display diagnostics */
++static TUNABLE(uint32_t, touch_boost_injected, "touch_boost_injected", 0);
+ 
+ void
+ redwood_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+ {
+-	redwood_touch_last = mach_absolute_time();
++	uint64_t activity = mach_absolute_time();
++	__atomic_store_n(&redwood_touch_activity, activity, __ATOMIC_RELAXED);
++	redwood_touch_last = activity;
+ 	touch_post(type, finger, x, y, true);
+ }
+ 
+@@ -197,6 +201,11 @@
+ 		}
+ 		if (t.type < REDWOOD_TOUCH_DOWN || t.type > REDWOOD_BUTTON_UP) {
+ 			return EINVAL;
++		}
++		uint64_t activity = mach_absolute_time();
++		__atomic_store_n(&redwood_touch_activity, activity, __ATOMIC_RELAXED);
++		if (touch_boost_injected) {
++			redwood_touch_last = activity;
+ 		}
+ 		touch_post(t.type, t.finger, t.x, t.y, false);
+ 	}
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -174,6 +174,8 @@
+ static TUNABLE(uint32_t, gFilter, "fb_filter", 1);
+ static TUNABLE(uint32_t, gRefreshHz, "fb_hz", kFBRefreshHz);
+ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
++static TUNABLE(uint32_t, gVSyncTrace, "fb_vsync_trace", 0);
++extern "C" uint64_t redwood_touch_activity;
+ /*
+  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
+  * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
+@@ -1026,6 +1028,8 @@
+ 	fFramePauses = fFrameLongest = 0;
+ }
+ 
++static bool traceTouch(uint64_t now);
++
+ /* SwapEnd: the swap is handed to the thread that puts frames on the panel, as soon as that has no other waiting. */
+ void
+ IOMobileFramebuffer::present(const uint8_t * swap)
+@@ -1050,6 +1054,9 @@
+ 		    fSwapsWaiting >= swapQueue()) {
+ 			fStatLost++;                    /* (the GPU has stopped answering: the frame before is waiting for it) */
+ 			IOLockUnlock(fSwapLock);
++			if (gVSyncTrace && traceTouch(now)) {
++				redwood_tl("tl: drop %u queue at %llu\n", swapWord(swap, SWAP_ID), micros(mach_absolute_time()));
++			}
+ 			return;
+ 		}
+ 	}
+@@ -1067,8 +1074,12 @@
+ 		}
+ 	}
+ 	fSwapsWaiting++;
++	const uint64_t enqueued = gVSyncTrace && traceTouch(now) ? mach_absolute_time() : 0;
+ 	IOLockWakeup(fSwapLock, fSwap, true);
+ 	IOLockUnlock(fSwapLock);
++	if (enqueued != 0) {
++		redwood_tl("tl: q %u at %llu\n", swapWord(swap, SWAP_ID), micros(enqueued));
++	}
+ }
+ 
+ void
+@@ -1166,6 +1177,7 @@
+ {
+ 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
+ 	uint64_t began = mach_absolute_time(), nanos, ready, shown, drawn;
++	const uint64_t traceStart = gVSyncTrace && traceTouch(began) ? began : 0;
+ 	uint32_t layers = 0;
+ 	MiniIOSurface * recorded = NULL;
+ 	bool report;
+@@ -1204,14 +1216,20 @@
+ 		}
+ 		fShown[slot].drawn = s->drawn;
+ 	}
++	const uint64_t traceStale = traceStart != 0 ? mach_absolute_time() : 0;
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+ 		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
+ 			IOLog("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; shown as it is\n",
+ 			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
+ 		}
+ 	}
+-	fStatWaiting += mach_absolute_time() - began;
+-	began = ready = mach_absolute_time();
++	ready = mach_absolute_time();
++	fStatWaiting += ready - began;
++	began = ready;
++	if (traceStart != 0) {
++		redwood_tl("tl: w %u start %llu stale %llu fence %llu\n", swapWord(swap, SWAP_ID),
++		    micros(traceStart), micros(traceStale), micros(ready));
++	}
+ 	if (gOnTheBeat && !fScan) {        /* (scanning out, the display's own refresh paces the frames) */
+ 		uint64_t period, aim, next;
+ 
+@@ -1582,6 +1600,16 @@
+ 	((IOMobileFramebufferUserClient *) self)->vsync();
+ }
+ 
++static bool
++traceTouch(uint64_t now)
++{
++	if (!gVSyncTrace) {
++		return false;
++	}
++	uint64_t touch = __atomic_load_n(&redwood_touch_activity, __ATOMIC_RELAXED);
++	return touch != 0 && now >= touch && micros(now - touch) <= 850000;
++}
++
+ /* With the lock held. */
+ void
+ IOMobileFramebufferUserClient::armVSync(void)
+@@ -1627,7 +1655,13 @@
+ 	}
+ 	IOLockUnlock(fLock);
+ 	if (send) {
+-		sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
++		uint64_t fired = gVSyncTrace ? mach_absolute_time() : 0;
++		IOReturn result = sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
++		if (traceTouch(fired)) {
++			uint64_t count = args[4] | args[5] << 32;
++			redwood_tl("tl: vsync %llu scheduled %llu send %llu result %#x\n", count,
++			    micros(now), micros(fired), result);
++		}
+ 	}
+ }
+ 
+@@ -1694,6 +1728,12 @@
+ 			return kIOReturnBadArgument;
+ 		}
+ 		out[0] = OSIncrementAtomic(&fOwner->fSwapID) + 1;
++		if (gVSyncTrace) {
++			uint64_t now = mach_absolute_time();
++			if (traceTouch(now)) {
++				redwood_tl("tl: begin %llu at %llu\n", out[0], micros(now));
++			}
++		}
+ 		args->scalarOutputCount = 1;
+ 		return kIOReturnSuccess;
+ 

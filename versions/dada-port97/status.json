@@ -1,0 +1,78 @@
+{
+  "version": "V97",
+  "kernel": "f02d7ec8b1e2c289437f8a9997c11d03c24135f49df0f2877be7370804e48172",
+  "device_tested": true,
+  "release_ready": false,
+  "payloads": {
+    "daily": {
+      "file": "dada97-daily.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797269399 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2",
+      "ramdisk": "6a7bcea1309762b03722382dd6d251235c4c17044d2f3b0f55cabb930d56febe",
+      "sha256": "ec57e9e487b1b3a09d7098c530b44026148fac48ef30498f29a4a0fd2d8c5c7d",
+      "size": 98952360
+    },
+    "registration-a": {
+      "file": "dada97-registration-a.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797269399 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=6 bb_dms_online=1 bb_uim_prov=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_slot=1",
+      "ramdisk": "6a7bcea1309762b03722382dd6d251235c4c17044d2f3b0f55cabb930d56febe",
+      "sha256": "f93c62d82fe62166ee6dd6f633c3226ab04eda5159b00f5d7e4a9a28c0ad22a9",
+      "size": 98952456
+    },
+    "bridge-a": {
+      "file": "dada97-bridge-a.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797269399 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=5 bb=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_cc=1 dada_slot=1",
+      "ramdisk": "1fa48ebb81df3856ce4d6d2e7b74d4f571bd09675e4db11cc99b570c313d9644",
+      "sha256": "d50a0095da42eeabe6bcb1c90b6c7d0f10ed3aeea42c83c36abc62f9386b0fd6",
+      "size": 231863560
+    },
+    "registration-b": {
+      "file": "dada97-registration-b.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797269399 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=6 bb_dms_online=1 bb_uim_prov=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_slot=2",
+      "ramdisk": "6a7bcea1309762b03722382dd6d251235c4c17044d2f3b0f55cabb930d56febe",
+      "sha256": "b7bf7f52d0a9243a55f3b021dd20a10599904c21d116442722a96d321ec88982",
+      "size": 98952456
+    },
+    "bridge-b": {
+      "file": "dada97-bridge-b.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797269399 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=5 bb=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_cc=1 dada_slot=2",
+      "ramdisk": "1fa48ebb81df3856ce4d6d2e7b74d4f571bd09675e4db11cc99b570c313d9644",
+      "sha256": "d64a35c2607488eca5f3538fe2230ba6ebcce5d7e1c9a3014bd83bff8762ad00",
+      "size": 231863560
+    }
+  },
+  "complete": false,
+  "offline_checks_passed": true,
+  "radio_running": false,
+  "registration_verified": false,
+  "peak_verified": false,
+  "power_verified": false,
+  "resume_sha256": "9482e0e064c9dc68a9acc3a2dd1ec609b054f9fd9933339c732177aec9cc542f",
+  "tested_profiles": [
+    "registration-a"
+  ],
+  "audit": "F:\\dada-port97\\logs-v97-usb-20261215-015713-426355\\audit97.json",
+  "last_session": {
+    "ready_ms": [],
+    "ready_timeout": true,
+    "completed_window": false,
+    "registration_tested": false,
+    "rounds": {},
+    "registered_rounds": [],
+    "shutdown_verified": true,
+    "firmware_visible": false,
+    "bridge_traffic": false,
+    "panic": false,
+    "cellular_data_confirmed": false,
+    "governor": [
+      "D97 trim_ms=0 release_ms=0 pairs=0 busy_ms=8472,8169 heat_ms=6396,7323",
+      "D97 trim_ms=0 release_ms=0 pairs=0 busy_ms=1309,959 heat_ms=190,398",
+      "D97 trim_ms=0 release_ms=0 pairs=0 busy_ms=478,433 heat_ms=0,0",
+      "D97 trim_ms=0 release_ms=0 pairs=0 busy_ms=229,83 heat_ms=0,0",
+      "D97 trim_ms=145 release_ms=837 pairs=0 busy_ms=534,395 heat_ms=0,0",
+      "D97 trim_ms=0 release_ms=0 pairs=3 busy_ms=577,371 heat_ms=0,0"
+    ],
+    "profile": "registration-a",
+    "logs": 15,
+    "usb_errors": 0
+  }
+}

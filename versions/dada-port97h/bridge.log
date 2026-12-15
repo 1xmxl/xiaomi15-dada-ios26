@@ -1,0 +1,104 @@
+{
+  "profile": "bridge-a",
+  "rounds": {
+    "1": {
+      "path": {
+        "sent": 7,
+        "missed": 0,
+        "hw": 1,
+        "ipa": 1,
+        "dpm": 1,
+        "bridge": 1,
+        "tx": 357,
+        "rx": 417
+      },
+      "mode": {
+        "op": 0,
+        "restricted": -1
+      },
+      "net": {
+        "reg": 0,
+        "cs": 2,
+        "ps": 2,
+        "rat": 0
+      },
+      "sim": {
+        "slots": 2,
+        "card0": 1,
+        "usim0": 1,
+        "primary": -1
+      }
+    },
+    "2": {
+      "path": {
+        "sent": 7,
+        "missed": 0,
+        "hw": 1,
+        "ipa": 1,
+        "dpm": 1,
+        "bridge": 1,
+        "tx": 358,
+        "rx": 424
+      },
+      "mode": {
+        "op": 0,
+        "restricted": -1
+      },
+      "net": {
+        "reg": 0,
+        "cs": 2,
+        "ps": 2,
+        "rat": 0
+      },
+      "sim": {
+        "slots": 2,
+        "card0": 1,
+        "usim0": 1,
+        "primary": -1
+      }
+    },
+    "3": {
+      "path": {
+        "sent": 7,
+        "missed": 0,
+        "hw": 1,
+        "ipa": 1,
+        "dpm": 1,
+        "bridge": 1,
+        "tx": 554,
+        "rx": 666
+      },
+      "mode": {
+        "op": 0,
+        "restricted": -1
+      },
+      "net": {
+        "reg": 0,
+        "cs": 2,
+        "ps": 2,
+        "rat": 0
+      },
+      "sim": {
+        "slots": 2,
+        "card0": 1,
+        "usim0": 1,
+        "primary": -1
+      }
+    }
+  },
+  "logs": 24,
+  "ready_ms": [
+    634
+  ],
+  "usb_errors": 0,
+  "registered_rounds": [],
+  "shutdown_verified": true,
+  "bridge_traffic": true,
+  "panic": false,
+  "cellular_data_confirmed": false,
+  "diagnostic_complete": true,
+  "completed_window": true,
+  "matched_dpm": true,
+  "proxy_released": true,
+  "reset_events": 1
+}

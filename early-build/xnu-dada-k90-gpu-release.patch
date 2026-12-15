@@ -1,0 +1,259 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -258,6 +258,12 @@
+ 	uint32_t submissions, commands, buffers, surfaces, waits, over;
+ 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
+ 	uint64_t making;                        /* ... and the time it took to make the others */
++	uint64_t releaseLocked;
++	uint64_t releaseLockedMax;
++	uint32_t releaseSynchronous;
++	uint32_t releaseDeferred;
++	uint32_t compositorPoolByteEvictions;
++	uint32_t compositorPoolSlotEvictions;
+ } gGPUStat;
+ 
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+@@ -609,6 +615,65 @@
+ #define GPU_LEFT                64
+ 
+ /*
++ * Adapted from K90 AnnibaleGPUMemory.inc (832b78b): detach memory while
++ * holding gGPULock and perform CPU-side releases after unlocking. The GPU
++ * mapping and fence checks still run under gGPULock on dada.
++ */
++#define GPU_RELEASE_BATCH       8
++static TUNABLE(uint32_t, gGPUDeferRelease, "gpu_defer_release", 0);
++
++struct gpu_release_entry {
++	IOMemoryMap *map;
++	IOMemoryDescriptor *memory;
++	MiniIOSurface *surface;
++};
++struct gpu_release_batch {
++	gpu_release_entry entries[GPU_RELEASE_BATCH];
++	uint32_t count;
++};
++
++static void
++gpuReleaseBacking(const gpu_release_entry &entry)
++{
++	if (entry.map != NULL) {
++		entry.map->release();
++	}
++	if (entry.memory != NULL) {
++		entry.memory->release();
++	}
++	MiniIOSurfaceDrop(entry.surface);
++}
++
++static void
++gpuReleaseBacking(IOMemoryMap *map, IOMemoryDescriptor *memory, MiniIOSurface *surface, gpu_release_batch *batch)
++{
++	if (map == NULL && memory == NULL && surface == NULL) {
++		return;
++	}
++	if (batch == NULL) {
++		uint64_t began = mach_absolute_time();
++
++		gpuReleaseBacking({map, memory, surface});
++		uint64_t elapsed = mach_absolute_time() - began;
++		gGPUStat.releaseLocked += elapsed;
++		gGPUStat.releaseLockedMax = MAX(gGPUStat.releaseLockedMax, elapsed);
++		gGPUStat.releaseSynchronous++;
++	} else {
++		assert(batch->count < GPU_RELEASE_BATCH);
++		batch->entries[batch->count++] = {map, memory, surface};
++		gGPUStat.releaseDeferred++;
++	}
++}
++
++static void
++gpuReleaseAfterUnlock(const gpu_release_batch &batch)
++{
++	for (uint32_t i = 0; i < batch.count; i++) {
++		gpuReleaseBacking(batch.entries[i]);
++	}
++}
++
++/*
+  * A buffer of the program's own given back, and done with: kept, memory and place in the GPU's
+  * address space, for the next one of the same size and kind. CoreAnimation makes a new texture to
+  * draw a blur into for every frame of an animation with one (Search: 1082 x 1226, 6 MB with Mesa's
+@@ -628,6 +693,9 @@
+ };
+ #define GPU_KEPT                48
+ #define GPU_KEPT_BYTES          (160ull << 20)
++/* K90 AnnibaleGPUMemory.inc (832b78b) uses 256 MiB. Compare it on the compositor only. */
++#define GPU_KEPT_COMPOSITOR_BYTES (256ull << 20)
++static TUNABLE(uint32_t, gGPUCompositorPool, "gpu_compositor_pool_256", 0);
+ #define GPU_KEPT_SECONDS        60              /* a buffer not asked for again in so long is let go */
+ #define GPU_KEEP_FROM           (256u << 10)    /* bytes: smaller ones are not worth it */
+ static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
+@@ -654,11 +722,11 @@
+ 	struct gpu_buffer * buffer(uint32_t handle);
+ 	struct gpu_buffer * newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t flags, uint32_t * handle,
+ 	    uint64_t shift = 0, uint64_t length = 0);
+-	void freeBuffer(struct gpu_buffer * b);
++	void freeBuffer(struct gpu_buffer * b, gpu_release_batch *batch = NULL);
+ 	bool keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags);
+ 	IOReturn hostBuffer(struct redwood_host * request);
+ 	void dropKept(struct gpu_kept * k);
+-	void reap(void);
++	void reap(gpu_release_batch *batch = NULL);
+ 	IOReturn gemNew(struct msm_gem_new * request);
+ 	IOReturn surfaceBuffer(struct redwood_surface * request);
+ 	IOReturn clientSurfaceBuffer(MiniIOSurface * s, struct redwood_surface * request, uint64_t began);
+@@ -710,7 +778,7 @@
+  * written, and must not be somebody else's by then.
+  */
+ void
+-RedwoodGPUUserClient::freeBuffer(struct gpu_buffer * b)
++RedwoodGPUUserClient::freeBuffer(struct gpu_buffer * b, gpu_release_batch *batch)
+ {
+ 	bool busy = redwood_gpu_ready() && b->fence != 0 && !redwood_gpu_done(b->fence);
+ 
+@@ -745,15 +813,7 @@
+ 			redwood_gpu_unmap(b->address, b->size);
+ 			redwood_gpu_address_free(b->address, b->size);
+ 		}
+-		if (b->map != NULL) {
+-			b->map->release();
+-		}
+-		if (b->memory != NULL) {
+-			b->memory->release();
+-		}
+-		if (b->surface != NULL) {
+-			MiniIOSurfaceDrop(b->surface);
+-		}
++		gpuReleaseBacking(b->map, b->memory, b->surface, batch);
+ 	}
+ 	b->memory = NULL;
+ 	b->surface = NULL;
+@@ -763,9 +823,12 @@
+ 
+ /* The buffers that were given back early and that the GPU is done with now: freed. With the lock held. */
+ void
+-RedwoodGPUUserClient::reap(void)
++RedwoodGPUUserClient::reap(gpu_release_batch *batch)
+ {
+ 	for (uint32_t i = 0; i < fLeftCount;) {
++		if (batch != NULL && batch->count == GPU_RELEASE_BATCH) {
++			break;
++		}
+ 		struct gpu_left * left = &fLeft[i];
+ 
+ 		if (redwood_gpu_ready() && !redwood_gpu_done(left->fence)) {
+@@ -779,15 +842,7 @@
+ 			redwood_gpu_unmap(left->address, left->size);
+ 			redwood_gpu_address_free(left->address, left->size);
+ 		}
+-		if (left->map != NULL) {
+-			left->map->release();
+-		}
+-		if (left->memory != NULL) {
+-			left->memory->release();
+-		}
+-		if (left->surface != NULL) {
+-			MiniIOSurfaceDrop(left->surface);
+-		}
++		gpuReleaseBacking(left->map, left->memory, left->surface, batch);
+ 		*left = fLeft[--fLeftCount];
+ 	}
+ }
+@@ -937,6 +992,7 @@
+ 		return false;                   /* the program's own pages: never another's */
+ 	}
+ 	struct gpu_kept * place = NULL;
++	uint64_t budget = !fYields && gGPUCompositorPool ? GPU_KEPT_COMPOSITOR_BYTES : GPU_KEPT_BYTES;
+ 
+ 	if (gGPUKeep == 0 || size < GPU_KEEP_FROM || size > GPU_KEPT_BYTES / 4 || memory == NULL ||
+ 	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
+@@ -953,8 +1009,13 @@
+ 				oldest = &fKept[i];
+ 			}
+ 		}
+-		if (place != NULL && fKeptBytes + size <= GPU_KEPT_BYTES) {
++		bool over_budget = fKeptBytes + size > budget;
++		if (place != NULL && !over_budget) {
+ 			break;
++		}
++		if (!fYields) {
++			gGPUStat.compositorPoolByteEvictions += over_budget;
++			gGPUStat.compositorPoolSlotEvictions += place == NULL;
+ 		}
+ 		dropKept(oldest);
+ 	}
+@@ -1384,6 +1445,8 @@
+ IOReturn
+ RedwoodGPUUserClient::submit(struct msm_gem_submit * request)
+ {
++	gpu_release_batch release;
++	release.count = 0;
+ 	struct msm_gem_submit_bo * bos = NULL;
+ 	struct msm_gem_submit_cmd * cmds = NULL;
+ 	uint64_t addresses[GPU_SUBMIT_CMDS];
+@@ -1562,7 +1625,7 @@
+ 			}
+ 		}
+ 	}
+-	reap();
++	reap(gGPUDeferRelease ? &release : NULL);
+ 	if (fSubmits++ < 4) {
+ 		IOLog("RedwoodGPU: submission %u: %u command buffers, the first at %#llx, %u words\n", request->fence, count,
+ 		    addresses[0], words[0]);
+@@ -1597,6 +1660,20 @@
+ 		    gGPUStat.waits, gGPUStat.waits ? waiting / NSEC_PER_USEC / gGPUStat.waits : 0, gGPUStat.over,
+ 		    gGPUStat.surfaces, gGPUStat.surfaces ? taking / NSEC_PER_USEC / gGPUStat.surfaces : 0, fBufferCount,
+ 		    fBufferBytes >> 20);
++		if (gGPUStat.compositorPoolByteEvictions != 0 || gGPUStat.compositorPoolSlotEvictions != 0 ||
++		    gGPUStat.releaseSynchronous != 0 || gGPUStat.releaseDeferred != 0) {
++			uint64_t total, max, start, end;
++
++			absolutetime_to_nanoseconds(gGPUStat.since, &start);
++			absolutetime_to_nanoseconds(mach_absolute_time(), &end);
++			absolutetime_to_nanoseconds(gGPUStat.releaseLocked, &total);
++			absolutetime_to_nanoseconds(gGPUStat.releaseLockedMax, &max);
++			IOLog("RedwoodGPU: backing release from_us=%llu to_us=%llu sync=%u deferred=%u "
++			    "locked_total_us=%llu locked_max_us=%llu byte_evictions=%u slot_evictions=%u cap_mib=%u\n",
++			    start / NSEC_PER_USEC, end / NSEC_PER_USEC, gGPUStat.releaseSynchronous,
++			    gGPUStat.releaseDeferred, total / NSEC_PER_USEC, max / NSEC_PER_USEC,
++			    gGPUStat.compositorPoolByteEvictions, gGPUStat.compositorPoolSlotEvictions, gGPUCompositorPool ? 256u : 160u);
++		}
+ 		if (gGPUStat.hostTrackedBytes || gGPUStat.hostReadOnlyBytes || gGPUStat.hostFlushedBytes) {
+ 			IOLog("RedwoodGPU: host-cache/sub: rw_flushed=%llu KB ro_skipped=%llu KB track_skipped=%llu KB\n",
+ 			    gGPUStat.hostFlushedBytes / gGPUStat.submissions / 1024,
+@@ -1636,6 +1713,7 @@
+ 		bzero(&gGPUStat, sizeof(gGPUStat));
+ 	}
+ 	IOLockUnlock(gGPULock);
++	gpuReleaseAfterUnlock(release);
+ 	ret = request->fence != 0 ? kIOReturnSuccess : kIOReturnTimeout;
+ out:
+ 	if (bos != NULL) {
+@@ -1813,17 +1891,23 @@
+ 			copyout(&zero, (user_addr_t) r.query.data, sizeof(zero));
+ 		}
+ 		break;
+-	case kDrmGemClose:
++	case kDrmGemClose: {
++		gpu_release_batch release;
++		release.count = 0;
++		gpu_release_batch *batch = gGPUDeferRelease ? &release : NULL;
++
+ 		IOLockLock(gGPULock);
+ 		b = buffer(r.close.handle);
+ 		if (b == NULL) {
+ 			ret = kIOReturnBadArgument;
+ 		} else {
+-			freeBuffer(b);
+-			reap();
++			freeBuffer(b, batch);
++			reap(batch);
+ 		}
+ 		IOLockUnlock(gGPULock);
++		gpuReleaseAfterUnlock(release);
+ 		break;
++	}
+ 	case kRedwoodGPUWorked:
+ 		/*
+ 		 * Under gGPULock because redwood_gpu_worked() calls gpu_times(), which reads the

@@ -1,0 +1,66 @@
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -740,7 +740,10 @@
+ 	int cluster[MAX_CPUS];
+ 	int32_t temp = INT32_MIN, gpu_temp = INT32_MIN;
+ 	uint32_t gpu_high = GPU_HIGH;
+-
++	uint32_t cpu_dynamic = 1, gpu_dynamic = 1;
++
++	PE_parse_boot_argn("dadacpu_dynamic", &cpu_dynamic, sizeof(cpu_dynamic));
++	PE_parse_boot_argn("dadagpu_dynamic", &gpu_dynamic, sizeof(gpu_dynamic));
+ 	nanoseconds_to_absolutetime((uint64_t)WINDOW_MS * NSEC_PER_MSEC, &window);
+ 	PE_parse_boot_argn("dadatherm", &therm_split, sizeof(therm_split));
+ 	PE_parse_boot_argn("dadaboost", &touch_boost_ms, sizeof(touch_boost_ms));
+@@ -769,7 +772,7 @@
+ 			gpu_high--;
+ 		}
+ 		gpu_cap = MIN(gpu_cap, gpu_high);
+-		gpu = MIN(gpu, gpu_cap);
++		gpu = gpu_dynamic ? MIN(gpu, gpu_cap) : gpu_cap;
+ 		(void)hakios_dada_gpu_set_speed(gpu);  /* (a dadagpu_speed= start may be above the ceiling) */
+ 		say("the governor: ceilings: CPU %u kHz, GPU %u MHz (dadacpu_khz, dadagpu_mhz)\n", max_khz, gpu_mhz[gpu_high]);
+ 	}
+@@ -777,6 +780,7 @@
+ 		level[d] = dom[d].top_sustained;
+ 		cap[d] = dom[d].top_sustained;
+ 	}
++	say("governor policy: CPU dynamic %u, GPU dynamic %u\n", cpu_dynamic != 0, gpu_dynamic != 0);
+ 	at_was = mach_absolute_time();
+ 	gpu_was = hakios_dada_gpu_busy_us();
+ 	say("the governor: heat caps over %d, back under %d, halved over %d (tenths of a degree)\n", hot, cool, too_hot);
+@@ -860,7 +864,7 @@
+ 			while (want < dom[d].top_sustained && dom[d].khz[want] < want_khz) {
+ 				want++;
+ 			}
+-			if (boosted) {
++			if (!cpu_dynamic || boosted) {
+ 				want = dom[d].top_sustained;
+ 			}
+ 			want = MIN(want, cap[d]);
+@@ -896,7 +900,7 @@
+ 				want = gpu_boost;
+ 				gpu_down = 0;
+ 			}
+-			want = MIN(want, gpu_cap);
++			want = gpu_dynamic ? MIN(want, gpu_cap) : gpu_cap;
+ 			if (want != gpu && hakios_dada_gpu_set_speed(want)) {
+ 				gpu = want;
+ 			}
+@@ -904,11 +908,14 @@
+ 		}
+ 
+ 		if (++ticks % (2000 / WINDOW_MS) == 0) {
++			uint64_t timestamp;
++
++			absolutetime_to_nanoseconds(now, &timestamp);
+ 			say("governor: cpu %u kHz (level %u/%u, busiest %u%%) prime %u kHz (level %u/%u, busiest %u%%); GPU %u MHz "
+-			    "(cap %u MHz, busiest %u%%); hottest %d.%d C (sensor %u), the GPU's %d C\n", dom[0].khz[level[0]], level[0], cap[0],
++			    "(cap %u MHz, busiest %u%%); hottest %d.%d C (sensor %u), the GPU's %d C at_us=%llu\n", dom[0].khz[level[0]], level[0], cap[0],
+ 			    busy_shown[0] / 10, domains > 1 ? dom[1].khz[level[1]] : 0, domains > 1 ? level[1] : 0,
+ 			    domains > 1 ? cap[1] : 0, busy_shown[1] / 10, gpu_mhz[gpu], gpu_mhz[gpu_cap], gpu_busy_shown / 10,
+-			    temp / 10, (temp < 0 ? -temp : temp) % 10, hot_where, gpu_temp / 10);
++			    temp / 10, (temp < 0 ? -temp : temp) % 10, hot_where, gpu_temp / 10, timestamp / NSEC_PER_USEC);
+ 			{
+ 				char each[96];
+ 				int at = 0;

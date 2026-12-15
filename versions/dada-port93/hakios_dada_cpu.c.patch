@@ -1,0 +1,52 @@
+--- a/hakios_dada_cpu.c
++++ b/hakios_dada_cpu.c
+@@ -4678,6 +4678,7 @@
+ 	uint32_t dark_ticks = 0, dark_gpu_idle_ticks = 0, bright_gpu_idle_ticks = 0, cur_ddr_ib = 0, batt_therm_lvl = 0;
+ 	struct dada_batt_therm_state_w30 batt_therm_st = { 0, 0 };
+ 	uint32_t wake_grace_ticks = 0u, gov_log_emits = 0u;
++	uint32_t ddr_failed = 0, ddr_pairs = 0, sample_ms = 0;
+ 	int32_t last_log_temp = INT32_MIN, last_log_gpu_temp = INT32_MIN;
+ 	bool last_log_dark = false, last_log_acv = false;
+ 	uint32_t last_log_ddr_ib = 0u;
+@@ -5498,8 +5499,10 @@
+ 			if (target_ib > cur_ddr_ib) {
+ 				uint32_t v = 1u << 30 | 1u << 29 | (target_ib & 0x3fff) << 14 | (target_ib & 0x3fff);
+ 				ddr_quiet = 0;
+-				(void)hakios_rpmh_write("MC0", v);
+-				(void)hakios_rpmh_write("SH0", v);
++				bool mc_ok = hakios_rpmh_write("MC0", v);
++				bool sh_ok = hakios_rpmh_write("SH0", v);
++				ddr_pairs++;
++				if (!mc_ok || !sh_ok) ddr_failed++;
+ 				cur_ddr_ib = target_ib;
+ 			} else if (target_ib == cur_ddr_ib) {
+ 				ddr_quiet = 0;
+@@ -5514,8 +5517,10 @@
+ 					}
+ 					uint32_t v = 1u << 30 | 1u << 29 | (next_ib & 0x3fff) << 14 | (next_ib & 0x3fff);
+ 					ddr_quiet = 0;
+-					(void)hakios_rpmh_write("MC0", v);
+-					(void)hakios_rpmh_write("SH0", v);
++					bool mc_ok = hakios_rpmh_write("MC0", v);
++					bool sh_ok = hakios_rpmh_write("SH0", v);
++					ddr_pairs++;
++					if (!mc_ok || !sh_ok) ddr_failed++;
+ 					cur_ddr_ib = next_ib;
+ 				}
+ 			}
+@@ -5552,6 +5557,15 @@
+ 		g_stat_gpu_busy = gpu_busy / 10u;
+ 		g_stat_gpu_ema_busy = gpu_ema / 10u;
+ 		g_stat_ddr_ib = cur_ddr_ib;
++		if (!short_sample && !panel_dark) {
++			sample_ms += window_ms;
++			if (sample_ms >= 2000u) {
++				sample_ms = 0;
++				say("D93 p=%d cpu=%u prime=%u gpu=%u cap=%u busy=%u bridge=%u ib=%x pairs=%u fail=%u\n",
++				    g_cpu_profile, g_stat_perf_khz, g_stat_prime_khz, g_stat_gpu_mhz, g_stat_gpu_cap_mhz,
++				    g_stat_gpu_busy, g_stat_gpu_bridge, cur_ddr_ib, ddr_pairs, ddr_failed);
++			}
++		}
+ 
+ 		if (!short_sample) {
+ 			ticks++;

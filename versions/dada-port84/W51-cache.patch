@@ -1,0 +1,54 @@
+--- a/osfmk/arm64/caches_asm.s
++++ b/osfmk/arm64/caches_asm.s
+@@ -77,7 +77,33 @@
+ 	dsb		sy
+ 	isb		sy
+ #else
++	// Wave-51: runtime CTR_EL0 DIC / PIPT check eliminates cross-core ic ialluis broadcasts
++	cbz		x1, L_ipui_done_rt
++	mrs		x9, CTR_EL0
++	tbnz	x9, #29, L_ipui_dic_rt				// CTR_EL0.DIC=1: I-cache coherent with PoU
++	ubfx	x10, x9, #14, #2					// CTR_EL0.L1Ip [15:14]
++	cmp		x10, #3								// 0b11 = PIPT (non-aliasing)
++	b.ne	L_ipui_fallback_rt
++	and		x9, x9, #0xf						// CTR_EL0.IminLine [3:0]
++	mov		x10, #4
++	lsl		x10, x10, x9						// x10 = line_bytes (4 << IminLine)
++	sub		x11, x10, #1						// x11 = line_mask
++	add		x1, x0, x1
++	sub		x1, x1, #1
++	bic		x1, x1, x11							// x1 = aligned last line
++	bic		x0, x0, x11							// x0 = aligned first line
++L_ipui_pipt_loop:
++	ic		ivau, x0
++	add		x0, x0, x10
++	cmp		x0, x1
++	b.ls	L_ipui_pipt_loop
++	dsb		ish
++L_ipui_dic_rt:
++	isb		sy
++	b		L_ipui_done_rt
++L_ipui_fallback_rt:
+ 	bl		EXT(InvalidatePoU_Icache)
++L_ipui_done_rt:
+ #endif
+ 	POP_FRAME
+ 	ARM64_STACK_EPILOG EXT(InvalidatePoU_IcacheRegion)
+@@ -257,6 +283,9 @@
+ #if defined(APPLE_ARM64_ARCH_FAMILY)
+ 	/* "Fully Coherent." */
+ #else /* !defined(APPLE_ARM64_ARCH_FAMILY) */
++	cbz		x1, L_cpudr_done
++	mrs		x9, CTR_EL0
++	tbnz	x9, #28, L_cpudr_done				// Wave-51: CTR_EL0.IDC=1 (D-cache coherent to PoU)
+ 	mov		x9, #((1<<MMU_CLINE)-1)
+ 	and		x2, x0, x9
+ 	bic		x3, x0, x9							// Cached aligned
+@@ -269,6 +298,7 @@
+ 	add		x3, x3, #(1<<MMU_CLINE)				// Get next cache aligned addr
+ 	subs	x4, x4, #1							// Decrementer cache line counter
+ 	b.pl	L_cpudr_loop						// Loop in counter not null
++L_cpudr_done:
+ #endif /* defined(APPLE_ARM64_ARCH_FAMILY) */
+ 	dsb		sy
+ 	ret

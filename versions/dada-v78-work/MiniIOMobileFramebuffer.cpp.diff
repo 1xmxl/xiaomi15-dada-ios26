@@ -1,0 +1,85 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -385,6 +385,7 @@
+ 	MiniIOSurface * fScanDeferred;
+ 	uint32_t        fScanDeferredCount;
+ 	uint32_t        fScanPreempted, fScanRetried;
++	uint32_t        fScanChangedBeforeKick, fScanChangedDuringKick;
+ 	IOLock *        fRetireLock;
+ 	bool            fRetireStarted;
+ 	uint64_t        fRetireGen, fRetireDoneGen;
+@@ -405,7 +406,7 @@
+ 	void latchReaper(void);
+ 	static void latchReaperMain(void * self, wait_result_t result);
+ 	bool drainScanRetire(void);
+-	bool scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
++	bool scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool *defer, uint32_t prepared);
+ };
+ 
+ OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
+@@ -1418,7 +1419,7 @@
+  * plane, of the display's whole size. False: it is drawn onto the panel as before.
+  */
+ bool
+-IOMobileFramebuffer::scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst)
++IOMobileFramebuffer::scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst, bool *defer, uint32_t prepared)
+ {
+ 	uint32_t bytes = s->info.bytesPerRow * s->info.height;
+ 	uint64_t began = mach_absolute_time(), nanos;
+@@ -1454,13 +1455,20 @@
+ 			PE_initialize_console(NULL, kPEGraphicsMode);
+ 			fGraphics = true;
+ 		}
+-		if (!hakios_dada_scanout_present_slot(s->splashSlot, s->info.bytesPerRow, s->info.width, s->info.height)) {
++		/* Never publish a surface acquired for a different draw. A new render
++		 * after the CPU mask was applied may also have overwritten that mask.
++		 * Leave the last complete frame live and wait for the producer's swap. */
++		const uint32_t current = __atomic_load_n(&s->drawn, __ATOMIC_ACQUIRE);
++		*defer = current != prepared;
++		if (*defer) ++fScanChangedBeforeKick;
++		if (*defer || !hakios_dada_scanout_present_slot(s->splashSlot, s->info.bytesPerRow, s->info.width, s->info.height)) {
+ 			if (held != NULL) {
+ 				MiniIOSurfaceSetKernelUse(held, -1);
+ 				MiniIOSurfaceDrop(held);
+ 			}
+ 			return false;
+ 		}
++		if (__atomic_load_n(&s->drawn, __ATOMIC_ACQUIRE) != prepared) ++fScanChangedDuringKick;
+ 		fScanCopying += mach_absolute_time() - flipBegan;
+ 		MiniIOSurface * prev = NULL;
+ 		if (held != NULL) {
+@@ -1791,9 +1799,12 @@
+ 			/* A newer draw may arrive between the layer waits and presentation.
+ 			 * Recheck only input surfaces. A delayed frame cannot spend a second
+ 			 * wait budget under fLock or fall through to the CPU copy path. */
++			bool defer = false;
++			uint32_t prepared = 0;
+ 			MiniIOSurface *candidate = fRetained[singleIdx].surface;
+ 			if (candidate != NULL) {
+ 				const uint32_t latest = __atomic_load_n(&candidate->drawn, __ATOMIC_ACQUIRE);
++				prepared = latest;
+ 				if (latest != observed[singleIdx] || candidate != surfaces[singleIdx]) {
+ 					++fScanRetried;
+ 					if (!MiniIOSurfaceDrawn(candidate, 0)) {
+@@ -1807,7 +1818,8 @@
+ 					}
+ 				}
+ 			}
+-			scanned = scanout(fRetained[singleIdx].surface, fRetained[singleIdx].src, fRetained[singleIdx].dst);
++			scanned = scanout(fRetained[singleIdx].surface, fRetained[singleIdx].src, fRetained[singleIdx].dst, &defer, prepared);
++			if (defer) { IOLockUnlock(fLock); return; }
+ 		}
+ 	}
+ 	if (fScan && !scanned) {
+@@ -1938,6 +1950,11 @@
+ 		IOLog("v73 frame us=%llu frames=%u avg_us=%llu peak_us=%llu late=%u lost=%u stale=%u shown=%u\n",
+ 		    frameAt / 1000, fStatFrames, waiting / fStatFrames / 1000, peakWait / 1000,
+ 		    fStatSwapsLate, fStatLost, fStatStale, fStatStaleShown);
++		if (fScanChangedBeforeKick || fScanChangedDuringKick) {
++			redwood_tl("v78 draw changed before=%u during=%u\n",
++			    fScanChangedBeforeKick, fScanChangedDuringKick);
++			fScanChangedBeforeKick = fScanChangedDuringKick = 0;
++		}
+ 		fStatPeakWait = 0;
+ 		fStatSwapsLate = fStatStale = fStatStaleShown = 0;
+ 		/*

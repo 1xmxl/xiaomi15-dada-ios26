@@ -1,0 +1,60 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -180,6 +180,7 @@
+ static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
+ static TUNABLE(uint32_t, gParallelScanout, "fb_scanout_parallel", 0);
+ static TUNABLE(uint32_t, gScanoutCacheBatch, "fb_scanout_cache_batch", 0);
++static TUNABLE(uint32_t, gScanoutTimingStride, "fb_scanout_timing_stride", 0);
+ #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
+ static TUNABLE(uint32_t, gQueue, "fb_queue", 2);
+ static inline unsigned
+@@ -1120,6 +1121,8 @@
+ 	uint32_t bytes = s->info.bytesPerRow * s->info.height;
+ 	uint64_t began = mach_absolute_time(), nanos;
+ 	uint8_t * buffer;
++	const bool sample = gScanoutTimingStride != 0 && fScanShown % gScanoutTimingStride == 0;
++	unsigned workers = 1;
+ 
+ 	(void) src;
+ 	(void) dst;
+@@ -1127,6 +1130,7 @@
+ 	    (buffer = hakios_dada_scanout_buffer(bytes)) == NULL) {
+ 		return false;
+ 	}
++	const uint64_t copyBegan = sample ? mach_absolute_time() : 0;
+ 	/*
+ 	 * What the GPU drew is in memory and not in this processor's cache, which may still hold lines of the surface
+ 	 * from before -- the zeros it was made with, or the last frame copied out of it -- and a copy would read those:
+@@ -1139,8 +1143,11 @@
+ 		job.pixels = s->pixels();
+ 		job.stride = s->info.bytesPerRow;
+ 		job.py1 = (int32_t)s->info.height;
+-		if (runRows(job) && ++fScanParallel % 600 == 1) {
+-			IOLog("MiniIOMobileFramebuffer: %u parallel display copies (%u workers)\n", fScanParallel, fThreads);
++		if (runRows(job)) {
++			workers = fThreads;
++			if (++fScanParallel % 600 == 1) {
++				IOLog("MiniIOMobileFramebuffer: %u parallel display copies (%u workers)\n", fScanParallel, fThreads);
++			}
+ 		}
+ 	} else {
+ 		for (uintptr_t line = (uintptr_t) s->pixels() & ~(uintptr_t) 63;
+@@ -1150,9 +1157,17 @@
+ 		__asm__ volatile ("dsb sy" ::: "memory");
+ 		memcpy(buffer, s->pixels(), bytes);
+ 	}
+-	fScanCopying += mach_absolute_time() - began;
++	const uint64_t copyEnded = mach_absolute_time();
++	fScanCopying += copyEnded - began;
+ 	if (!hakios_dada_scanout_show(s->info.bytesPerRow, s->info.width, s->info.height)) {
+ 		return false;
++	}
++	if (sample) {
++		const uint64_t flipEnded = mach_absolute_time();
++		IOLog("MiniIOMobileFramebuffer: scanout steps at_us=%llu buffer_us=%llu copy_us=%llu flip_us=%llu workers=%u batch=%u\n",
++		    (unsigned long long)micros(flipEnded), (unsigned long long)micros(copyBegan - began),
++		    (unsigned long long)micros(copyEnded - copyBegan), (unsigned long long)micros(flipEnded - copyEnded),
++		    workers, gScanoutCacheBatch != 0);
+ 	}
+ 	if (++fScanShown % 600 == 1) {
+ 		absolutetime_to_nanoseconds(fScanCopying, &nanos);

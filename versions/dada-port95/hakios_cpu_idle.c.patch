@@ -1,0 +1,141 @@
+--- a/hakios_cpu_idle.c
++++ b/hakios_cpu_idle.c
+@@ -753,44 +753,52 @@
+ bool
+ hakios_should_migrate_perf_to_prime(int cur_cpu, uint64_t idle_map, int pri, bool count_mig)
+ {
++	/* These W46 rejections do not require a topology query or a clock read. */
++	if (idle_map == 0ULL || (unsigned)cur_cpu >= 64u || pri < 31 || pri >= 80) return false;
++	int mode = os_atomic_load(&hakios_prime_bias_mode, relaxed);
++	bool dark = os_atomic_load(&hakios_sched_panel_dark, relaxed) != 0u;
++	if (mode == 0 || dark) return false;
++	uint64_t pmask = hakios_prime_cpu_mask();
++	if (!(pmask & idle_map) || ((pmask >> (unsigned)cur_cpu) & 1ULL)) return false;
++	bool cburst = mode != 2 && hakios_compute_burst_active_now_w46();
++	bool mig = hakios_should_migrate_perf_to_prime_w46(cur_cpu, idle_map, pmask, pri, mode, dark, cburst);
++	if (mig && count_mig) {
++		os_atomic_inc(&hakios_sched_compute_mig, relaxed);
++	}
++	return mig;
++}
++
++void hakios_prime_sched_stats_w46(uint64_t *compute_mig, uint32_t *compute_burst);
++void
++hakios_prime_sched_stats_w46(uint64_t *compute_mig, uint32_t *compute_burst)
++{
++	if (compute_mig != NULL) {
++		*compute_mig = os_atomic_load(&hakios_sched_compute_mig, relaxed);
++	}
++	if (compute_burst != NULL) {
++		*compute_burst = hakios_compute_burst_active_now_w46() ? 1u : 0u;
++	}
++}
++
++bool hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri);
++bool
++hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri)
++{
++	if (idle_map == 0ULL || (unsigned)hint_cpu >= 64u || pri >= 97) return false;
+ 	int mode = os_atomic_load(&hakios_prime_bias_mode, relaxed);
+ 	bool dark = os_atomic_load(&hakios_sched_panel_dark, relaxed) != 0u;
+ 	uint64_t pmask = hakios_prime_cpu_mask();
+-	bool cburst = (!dark && mode != 0) ? hakios_compute_burst_active_now_w46() : false;
+-	bool mig = hakios_should_migrate_perf_to_prime_w46(cur_cpu, idle_map, pmask, pri, mode, dark, cburst);
+-	if (mig && count_mig) {
+-		os_atomic_inc(&hakios_sched_compute_mig, relaxed);
+-	}
+-	return mig;
+-}
+-
+-void hakios_prime_sched_stats_w46(uint64_t *compute_mig, uint32_t *compute_burst);
+-void
+-hakios_prime_sched_stats_w46(uint64_t *compute_mig, uint32_t *compute_burst)
+-{
+-	if (compute_mig != NULL) {
+-		*compute_mig = os_atomic_load(&hakios_sched_compute_mig, relaxed);
+-	}
+-	if (compute_burst != NULL) {
+-		*compute_burst = hakios_compute_burst_active_now_w46() ? 1u : 0u;
+-	}
+-}
+-
+-bool hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri);
+-bool
+-hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri)
+-{
+-	int mode = os_atomic_load(&hakios_prime_bias_mode, relaxed);
+-	bool dark = os_atomic_load(&hakios_sched_panel_dark, relaxed) != 0u;
+-	uint64_t pmask = hakios_prime_cpu_mask();
+-	bool touch = (mode == 1 && !dark) ? hakios_touch_active_now() : false;
+-	if (mode == 1 && !dark && !touch && hakios_boot_boost_active_now_w29()) {
++	if (mode == 0 || pmask == 0ULL) return false;
++	if ((pmask & (1ULL << (unsigned)hint_cpu)) == 0ULL &&
++	    (dark || pri < 31 || pri >= 80 || (idle_map & pmask) == 0ULL)) return false;
++	bool cburst = (mode != 0 && !dark) ? hakios_compute_burst_active_now_w46() : false;
++	bool touch = (mode == 1 && !dark && !cburst) ? hakios_touch_active_now() : false;
++	if (mode == 1 && !dark && !cburst && !touch && hakios_boot_boost_active_now_w29()) {
+ 		touch = true;
+ 	}
+-	if (mode == 1 && !dark && !touch && hakios_gpu_burst_active_now_w32()) {
++	if (mode == 1 && !dark && !cburst && !touch && hakios_gpu_burst_active_now_w32()) {
+ 		touch = true;
+ 	}
+-	bool cburst = (mode != 0 && !dark) ? hakios_compute_burst_active_now_w46() : false;
+ 	bool qlight = (mode == 1 && !dark && !touch && !cburst) &&
+ 	    (os_atomic_load(&hakios_sched_quiet_light, relaxed) != 0u);
+ 	bool ov = hakios_should_override_idle_hint_w46(hint_cpu, idle_map, pmask, pri, mode, dark, touch, cburst);
+@@ -815,17 +823,23 @@
+ int
+ hakios_pick_idle_cpu(uint64_t idle_map, int pri, int *rr_cursor)
+ {
++	if (idle_map == 0ULL) return -1;
+ 	int mode = os_atomic_load(&hakios_prime_bias_mode, relaxed);
+ 	bool dark = os_atomic_load(&hakios_sched_panel_dark, relaxed) != 0u;
+ 	uint64_t pmask = hakios_prime_cpu_mask();
+-	bool touch = (mode == 1 && !dark) ? hakios_touch_active_now() : false;
+-	if (mode == 1 && !dark && !touch && hakios_boot_boost_active_now_w29()) {
++	if (mode == 0 || pmask == 0ULL) return hakios_lsb_first64(idle_map);
++	if ((idle_map & pmask) == 0ULL) {
++		os_atomic_inc(&hakios_sched_to_perf, relaxed);
++		return hakios_lsb_first64(idle_map);
++	}
++	bool cburst = (mode != 0 && !dark) ? hakios_compute_burst_active_now_w46() : false;
++	bool touch = (mode == 1 && !dark && !cburst) ? hakios_touch_active_now() : false;
++	if (mode == 1 && !dark && !cburst && !touch && hakios_boot_boost_active_now_w29()) {
+ 		touch = true;
+ 	}
+-	if (mode == 1 && !dark && !touch && hakios_gpu_burst_active_now_w32()) {
++	if (mode == 1 && !dark && !cburst && !touch && hakios_gpu_burst_active_now_w32()) {
+ 		touch = true;
+ 	}
+-	bool cburst = (mode != 0 && !dark) ? hakios_compute_burst_active_now_w46() : false;
+ 	bool qlight = (mode == 1 && !dark && !touch && !cburst) &&
+ 	    (os_atomic_load(&hakios_sched_quiet_light, relaxed) != 0u);
+ 	int chosen = hakios_pick_idle_cpu_w46(idle_map, pmask, pri, mode, rr_cursor, dark, touch, cburst);
+@@ -866,14 +880,22 @@
+ hakios_cpu_idle_mach(int cpu)
+ {
+ 	processor_t p = cpu_to_processor(cpu);
+-	struct recount_usage usage;
+-	uint64_t idle = 0;
+ 
+ 	if (p == PROCESSOR_NULL) {
+ 		return 0;
+ 	}
+-	recount_processor_usage(&p->pr_recount, &usage, &idle);
+-	return idle;
++	/* Mirror the idle half of kern/recount.c without rolling up unused active usage. */
++	struct recount_processor *pr = &p->pr_recount;
++	uint64_t idle_time = pr->rpr_idle_time_mach;
++	uint64_t idle_stamp = os_atomic_load_wide(&pr->rpr_state_last_abs_time,
++	    relaxed);
++	bool idle = (idle_stamp & (1ULL << 63)) == (1ULL << 63);
++	if (idle) {
++		// Since processors can idle for some time without an update, make sure
++		// the idle time is up-to-date with respect to the caller.
++		idle_time += mach_absolute_time() - (idle_stamp & ~(1ULL << 63));
++	}
++	return idle_time;
+ }
+ 
+ bool hakios_cpu_is_online(int cpu);

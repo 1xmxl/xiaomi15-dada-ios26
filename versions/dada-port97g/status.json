@@ -1,0 +1,126 @@
+{
+  "version": "V97g",
+  "kernel": "612c887e31d7f5da84f2026db27aa3637e2378dd85402f33fd042754f1fb2925",
+  "device_tested": true,
+  "release_ready": false,
+  "payloads": {
+    "daily": {
+      "file": "dada97g-daily.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797307191 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2",
+      "ramdisk": "6a7bcea1309762b03722382dd6d251235c4c17044d2f3b0f55cabb930d56febe",
+      "sha256": "a0dbbdd365a9ef7951b446b30e4c0ed4f2060e5ef0814daa5356c7d78ce4cddd",
+      "size": 98969336
+    },
+    "registration-a": {
+      "file": "dada97g-registration-a.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797307191 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=6 bb_dms_online=1 bb_uim_prov=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_slot=1",
+      "ramdisk": "6a7bcea1309762b03722382dd6d251235c4c17044d2f3b0f55cabb930d56febe",
+      "sha256": "8e46cb3e832b487e98239268b797c234a828d449078ec4e4f31d9748653e4b09",
+      "size": 98969432
+    },
+    "bridge-a": {
+      "file": "dada97g-bridge-a.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797307191 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=5 bb=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_cc=1 dada_slot=1",
+      "ramdisk": "a416f0290a7c41f5edc111ae2613a405a235a5187efae94e079a12fbb2a3a762",
+      "sha256": "312549ee09cc7c19afdff14349ac122656e25b5b0a363ddabf5bdda00e1197c6",
+      "size": 231884632
+    },
+    "registration-b": {
+      "file": "dada97g-registration-b.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797307191 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=6 bb_dms_online=1 bb_uim_prov=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_slot=2",
+      "ramdisk": "6a7bcea1309762b03722382dd6d251235c4c17044d2f3b0f55cabb930d56febe",
+      "sha256": "2215704bb25e4d4977884b44bb9abf053051aa1d885d4736d55cce3d78d0313d",
+      "size": 98969432
+    },
+    "bridge-b": {
+      "file": "dada97g-bridge-b.bin",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797307191 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=5 bb=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_cc=1 dada_slot=2",
+      "ramdisk": "a416f0290a7c41f5edc111ae2613a405a235a5187efae94e079a12fbb2a3a762",
+      "sha256": "742c0686cf8af4540a952bb406547b75640190339fde029a4e286d35c31e8207",
+      "size": 231884632
+    }
+  },
+  "radio_running": false,
+  "standalone_registration_verified": false,
+  "bridge_verified": false,
+  "cellular_data_confirmed": false,
+  "power_verified": false,
+  "peak_verified": false,
+  "icons_device_verified": false,
+  "offline_checks_passed": true,
+  "complete": false,
+  "resume_sha256": "1aab62404b7402e0b6b7ecdc15a4ad0cec6212ceb7c2328aa0d5aecad3e61dd9",
+  "sessions": [
+    {
+      "profile": "bridge-a",
+      "logs": 24,
+      "usb_errors": 0,
+      "ready_ms": [
+        676
+      ],
+      "registered_rounds": [],
+      "bridge_traffic": true,
+      "shutdown_verified": true,
+      "discovery": [
+        "D97g qmux phase=0 matched=0 blocked=0 bad_svc=0 remote=0 route=0 assigned=0 forwarded=0",
+        "D97g qmux phase=1 matched=1 blocked=0 bad_svc=11 remote=113 route=388 assigned=31 forwarded=31",
+        "D97g qmux phase=2 matched=1 blocked=0 bad_svc=11 remote=170 route=578 assigned=31 forwarded=31",
+        "D97g qmux phase=3 matched=1 blocked=0 bad_svc=11 remote=170 route=584 assigned=31 forwarded=31",
+        "D97g qmux phase=4 matched=1 blocked=0 bad_svc=11 remote=170 route=584 assigned=31 forwarded=31"
+      ],
+      "stages": {
+        "core_allocated": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "core_routed": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "handshake_observed": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "control_before_ready": [],
+        "qmux_clients_observed": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "clients_while_ready": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "forwarding_seen": true,
+        "registration_samples": [],
+        "shutdown_verified": true,
+        "cellular_data_confirmed": false
+      },
+      "local": [
+        "D96j local phase=0 ready=0 in_reset=0 bootstage=2 servers=0 clients=0 ctl_reqs=0 local_handled=0 dropped=0 qmux1_tx=0 qmux1_rx=0 qmux2_tx=0 qmux2_rx=0",
+        "D96j local phase=1 ready=1 in_reset=0 bootstage=2 servers=55 clients=71 ctl_reqs=161 local_handled=79 dropped=0 qmux1_tx=668 qmux1_rx=421 qmux2_tx=51 qmux2_rx=46",
+        "D96j local phase=2 ready=1 in_reset=0 bootstage=2 servers=55 clients=71 ctl_reqs=236 local_handled=110 dropped=0 qmux1_tx=974 qmux1_rx=619 qmux2_tx=74 qmux2_rx=67",
+        "D96j local phase=3 ready=1 in_reset=0 bootstage=2 servers=55 clients=70 ctl_reqs=237 local_handled=113 dropped=0 qmux1_tx=986 qmux1_rx=633 qmux2_tx=74 qmux2_rx=67",
+        "D96j local phase=4 ready=1 in_reset=0 bootstage=2 servers=55 clients=70 ctl_reqs=237 local_handled=113 dropped=0 qmux1_tx=986 qmux1_rx=637 qmux2_tx=74 qmux2_rx=67"
+      ],
+      "modes": [
+        "passive DMS op_mode 5(SHUTTING_DOWN) -> 0(ONLINE) (+2726 ms)",
+        "passive DMS op_mode 0(ONLINE) -> 4(RESETTING) (+3870 ms)",
+        "passive DMS op_mode 4(RESETTING) -> 0(ONLINE) (+15961 ms)",
+        "passive DMS op_mode 0(ONLINE) -> 1(LOW_POWER) (+60783 ms)"
+      ],
+      "tx": 584,
+      "rx": 704
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+PASS 512 start combinations
+PASS 6432 DMA partitions
+PASS gate 16 combinations, data loss, reconnect, clock rollback, 500ms dwell
+PASS EFS relocated GPT, malformed x14, no data before metadata, read failure, RAM shadow+rollback, tamper
+PASS QMUX 5000 DMS/NAS forward, return, reuse, missing server, SSR
+PASS bridge and preflight order

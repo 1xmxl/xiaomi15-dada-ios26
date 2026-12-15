@@ -1,0 +1,111 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -265,6 +265,7 @@
+ 	uint32_t compositorPoolByteEvictions;
+ 	uint32_t compositorPoolSlotEvictions;
+ 	uint32_t keptAgeRaces, keptAgeMatches;
++	uint64_t mapPages, mapLookups, mapTime;
+ } gGPUStat;
+ 
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+@@ -698,6 +699,7 @@
+ #define GPU_KEPT_COMPOSITOR_BYTES (256ull << 20)
+ static TUNABLE(uint32_t, gGPUCompositorPool, "gpu_compositor_pool_256", 0);
+ static TUNABLE(uint32_t, gGPUKeptAgeGuard, "gpu_kept_age_guard", 1);
++static TUNABLE(uint32_t, gGPUMapSegments, "gpu_map_segments", 0);
+ #define GPU_KEPT_SECONDS        60              /* a buffer not asked for again in so long is let go */
+ #define GPU_KEEP_FROM           (256u << 10)    /* bytes: smaller ones are not worth it */
+ static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
+@@ -723,7 +725,7 @@
+ 
+ 	struct gpu_buffer * buffer(uint32_t handle);
+ 	struct gpu_buffer * newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t flags, uint32_t * handle,
+-	    uint64_t shift = 0, uint64_t length = 0);
++	    uint64_t shift = 0, uint64_t length = 0, bool ownAllocation = false);
+ 	void freeBuffer(struct gpu_buffer * b, gpu_release_batch *batch = NULL);
+ 	bool keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags);
+ 	IOReturn hostBuffer(struct redwood_host * request);
+@@ -907,7 +909,7 @@
+  */
+ struct gpu_buffer *
+ RedwoodGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t flags, uint32_t * handle,
+-    uint64_t shift, uint64_t length)
++    uint64_t shift, uint64_t length, bool ownAllocation)
+ {
+ 	struct gpu_buffer * b = NULL;
+ 	bool mapped = true;
+@@ -926,6 +928,11 @@
+ 		IOLog("RedwoodGPU: no %s left for a buffer of %llu bytes\n", b ? "addresses" : "handles", size);
+ 		return NULL;
+ 	}
++	/* A physical run in a prepared descriptor is stable. Keep the same 4 KiB GPU mappings. */
++	const bool mapRuns = gGPUMapSegments != 0 && ownAllocation && from == 0 && shift == 0 && length == 0;
++	uint64_t pages = 0, lookups = 0, bytesLeft = 0;
++	const uint64_t mapStart = ownAllocation && !fYields ? mach_absolute_time() : 0;
++	addr64_t nextPhysical = 0;
+ 	for (uint64_t offset = 0; offset < size && mapped; offset += 4096) {
+ 		IOByteCount got = 0;
+ 		addr64_t phys;
+@@ -936,7 +943,11 @@
+ 		 * of the memory is in, so the memory's first byte is at the buffer's `shift`. No byte past
+ 		 * `length` is asked for: the last page is the one the last byte is in.
+ 		 */
+-		if (shift != 0 || length != 0) {
++		if (bytesLeft != 0) {
++			phys = nextPhysical;
++			nextPhysical += 4096;
++			bytesLeft -= 4096;
++		} else if (shift != 0 || length != 0) {
+ 			uint64_t at = offset > shift ? offset - shift : 0;
+ 
+ 			if (length != 0 && at >= length) {
+@@ -945,11 +956,25 @@
+ 			phys = memory->getPhysicalSegment(from + at, &got, kIOMemoryMapperNone) & ~(addr64_t) 4095;
+ 		} else {
+ 			phys = memory->getPhysicalSegment(from + offset, &got, kIOMemoryMapperNone);
+-		}
+-
++			lookups++;
++			if (mapRuns && phys != 0 && (phys & 4095) == 0) {
++				const uint64_t span = MIN(got, size - offset) & ~4095ull;
++				if (span > 4096 && span <= UINT64_MAX - phys) {
++					nextPhysical = phys + 4096;
++					bytesLeft = span - 4096;
++				}
++			}
++		}
++
++		pages++;
+ 		mapped = phys != 0 && redwood_gpu_map(b->address + offset, phys, flags & MSM_BO_GPU_READONLY);
+ 	}
+ 	redwood_gpu_mapped();
++	if (mapStart != 0) {
++		gGPUStat.mapPages += pages;
++		gGPUStat.mapLookups += lookups;
++		gGPUStat.mapTime += mach_absolute_time() - mapStart;
++	}
+ 	if (!mapped) {
+ 		redwood_gpu_unmap(b->address, size);
+ 		redwood_gpu_address_free(b->address, size);
+@@ -1132,7 +1157,7 @@
+ 		return kIOReturnNoMemory;
+ 	}
+ 	IOLockLock(gGPULock);
+-	b = newBuffer(memory, 0, size, request->flags, &request->handle);
++	b = newBuffer(memory, 0, size, request->flags, &request->handle, 0, 0, true);
+ 	if (b != NULL) {
+ 		b->memory = memory;
+ 		b->kernel = NULL;               /* (no kernel mapping is kept: gpu_cached=1 and gpu_keep=2 have nothing to clear) */
+@@ -1686,6 +1711,12 @@
+ 			    gGPUStat.releaseDeferred, total / NSEC_PER_USEC, max / NSEC_PER_USEC,
+ 			    gGPUStat.compositorPoolByteEvictions, gGPUStat.compositorPoolSlotEvictions, gGPUCompositorPool ? 256u : 160u);
+ 		}
++		if (gGPUStat.mapPages != 0) {
++			uint64_t ns;
++			absolutetime_to_nanoseconds(gGPUStat.mapTime, &ns);
++			IOLog("RedwoodGPU: physical-segments enabled=%u pages=%llu lookups=%llu map_us=%llu\n",
++			    gGPUMapSegments != 0, gGPUStat.mapPages, gGPUStat.mapLookups, ns / NSEC_PER_USEC);
++		}
+ 		if (gGPUStat.keptAgeRaces != 0) {
+ 			IOLog("RedwoodGPU: kept-age guard=%u concurrent=%u matching=%u\n",
+ 			    gGPUKeptAgeGuard != 0, gGPUStat.keptAgeRaces, gGPUStat.keptAgeMatches);

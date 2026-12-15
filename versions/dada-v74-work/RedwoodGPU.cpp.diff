@@ -1,0 +1,331 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -278,10 +278,13 @@
+ 	uint64_t hostFlushedBytes;
+ 	uint64_t flushed;                       /* bytes sent out of the cache */
+ 	uint32_t submissions, commands, buffers, surfaces, waits, over, maxBO, maxCmd;
+-	uint32_t fenceZero, fenceZeroExpired, fenceTimed, fenceTimedExpired, cpuPrepExpired;
+ 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
+ 	uint64_t making;                        /* ... and the time it took to make the others */
++	uint32_t lookups, probes, hits;
+ } gGPUStat;
++/* The lock-free fence waiter runs concurrently with the periodic stats reset. */
++static uint32_t asyncWaits, fenceZero, fenceZeroExpired, fenceTimed, fenceTimedExpired, cpuPrepExpired;
++static uint64_t asyncWaiting;
+ static uint32_t v73TimedOut, v73PrepBusy;
+ 
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+@@ -434,8 +437,8 @@
+ 		}
+ 	}
+ 	if (done || redwood_gpu_done(fence)) {
+-		__atomic_fetch_add(&gGPUStat.waits, 1u, __ATOMIC_RELAXED);
+-		__atomic_fetch_add(&gGPUStat.waiting, mach_absolute_time() - began, __ATOMIC_RELAXED);
++		__atomic_fetch_add(&asyncWaits, 1u, __ATOMIC_RELAXED);
++		__atomic_fetch_add(&asyncWaiting, mach_absolute_time() - began, __ATOMIC_RELAXED);
+ 		return true;
+ 	}
+ 	if (timeout_us >= 1000000ULL && !__atomic_load_n(&gGPUReported, __ATOMIC_ACQUIRE)) {
+@@ -483,6 +486,7 @@
+ static bool
+ gpuWaitListLockFree(const uint32_t * fences, unsigned count, uint64_t timeout_us)
+ {
++	if (count == 1) return gpuWaitLockFree(fences[0], timeout_us);
+ 	uint64_t began = mach_absolute_time();
+ 
+ 	for (unsigned i = 0; i < count; i++) {
+@@ -859,6 +863,7 @@
+ 	uint32_t                        seed;           /* the surface's when it was last pushed out of the cache, */
+ 	uint64_t                        pushed;         /* ... and when that was */
+ 	bool                            seen;           /* by the program: mapped, and from then on written by it */
++	uint16_t                        nextSurface;    /* per-client hash chain, 1-based handles */
+ 	uint32_t                        fence;          /* the last submission that names it (0: none has) */
+ 	uint64_t                        flushSize;      /* what of it is pushed out of the cache, when not all (0: all) */
+ 	IOMemoryMap *                   map;            /* a kRedwoodHost buffer's pages in the kernel (for the cache pushes) */
+@@ -923,6 +928,44 @@
+ 	struct gpu_kept         fKept[GPU_KEPT];
+ 	uint64_t                fKeptBytes;
+ 
++	/* gGPULock protects these chains. A live buffer holds its surface until unlink. */
++	static_assert(GPU_BUFFERS <= 65535, "surface handle width");
++	uint16_t fSurfaceHeads[256];
++	static unsigned surfaceKey(MiniIOSurface * s) {
++		uintptr_t x = (uintptr_t)s >> 5;
++		return (unsigned)((x ^ (x >> 8)) & 255u);
++	}
++	struct gpu_buffer * findSurface(MiniIOSurface * s, uint32_t * handle) {
++		gGPUStat.lookups++;
++		for (uint16_t h = fSurfaceHeads[surfaceKey(s)]; h; h = fBuffers[h - 1].nextSurface) {
++			struct gpu_buffer * b = &fBuffers[h - 1];
++			gGPUStat.probes++;
++			if (b->surface == s && b->memory != NULL) {
++				gGPUStat.hits++;
++				*handle = h;
++				return b;
++			}
++		}
++		return NULL;
++	}
++	void indexSurface(struct gpu_buffer * b, MiniIOSurface * s) {
++		uint16_t * head = &fSurfaceHeads[surfaceKey(s)];
++		b->surface = s;
++		b->nextSurface = *head;
++		*head = (uint16_t)(b - fBuffers + 1);
++	}
++	void unindexSurface(struct gpu_buffer * b) {
++		uint16_t * link = &fSurfaceHeads[surfaceKey(b->surface)];
++		while (*link) {
++			struct gpu_buffer * at = &fBuffers[*link - 1];
++			if (at == b) {
++				*link = b->nextSurface;
++				b->nextSurface = 0;
++				return;
++			}
++			link = &at->nextSurface;
++		}
++	}
+ 	struct gpu_buffer * buffer(uint32_t handle);
+ 	struct gpu_buffer * newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t flags, uint32_t * handle,
+ 	    uint64_t shift = 0, uint64_t length = 0);
+@@ -1101,6 +1144,7 @@
+ 	if (!redwood_gpu_ready() || !IOUserClient::start(provider)) {
+ 		return false;
+ 	}
++	bzero(fSurfaceHeads, sizeof(fSurfaceHeads));
+ 	fBuffers = IONewZero(struct gpu_buffer, GPU_BUFFERS);
+ 	{
+ 		char name[32] = "";
+@@ -1127,6 +1171,7 @@
+ 	if (busy && fLeftCount == GPU_LEFT) {
+ 		busy = !gpuWait(b->fence, 1000);        /* (nowhere to keep it: this one is waited for) */
+ 	}
++	if (b->surface != NULL) unindexSurface(b);
+ 	if (busy && fLeftCount < GPU_LEFT) {
+ 		struct gpu_left * left = &fLeft[fLeftCount++];
+ 
+@@ -1484,7 +1529,7 @@
+ 	if (size == 0 || size > GPU_BUFFER_MAX) {
+ 		static uint32_t badSizeLogged;
+ 		if (badSizeLogged++ < 16) {
+-			IOLog("RedwoodGPU: pid %d gemNew rejected size %llu (max %u)\n",
++			redwood_tl("RedwoodGPU: pid %d gemNew rejected size %llu (max %u)\n",
+ 			    proc_selfpid(), (unsigned long long)size, GPU_BUFFER_MAX);
+ 		}
+ 		return kIOReturnBadArgument;
+@@ -1723,14 +1768,12 @@
+ 	}
+ 	size = round_page_64(s->info.allocSize);
+ 	uint64_t mapped = round_page_64(size + 4 * (uint64_t)s->info.bytesPerRow) + PAGE_SIZE;
+-	if (s->splashMem != NULL) {
+-		if (size == 0 || mapped > s->splashBytes || mapped > GPU_BUFFER_MAX) { MiniIOSurfaceDrop(s); return kIOReturnNoMemory; }
+-		memory = IOMemoryDescriptor::withPhysicalAddress((IOPhysicalAddress) s->splashPa, mapped, kIODirectionInOut);
+-	} else {
+-		memory = IOSubMemoryDescriptor::withSubRange(s->memory, PAGE_SIZE, size, kIODirectionInOut);
+-	}
+-	if (memory == NULL || size == 0 || size > GPU_BUFFER_MAX) { OSSafeReleaseNULL(memory); MiniIOSurfaceDrop(s); return kIOReturnNoMemory; }
+-
++	if (size == 0 || size > GPU_BUFFER_MAX ||
++	    (s->splashMem != NULL && (mapped > s->splashBytes || mapped > GPU_BUFFER_MAX)) ||
++	    (s->splashMem == NULL && (s->memory == NULL || s->memory->getLength() < PAGE_SIZE + size))) {
++		MiniIOSurfaceDrop(s);
++		return kIOReturnNoMemory;
++	}
+ 	request->size = mapped;
+ 	request->offset = s->info.offset;
+ 	request->rowBytes = s->info.bytesPerRow;
+@@ -1740,32 +1783,32 @@
+ 	request->planes = s->info.planeCount;
+ 	if (request->handle == kRedwoodDescribe) {
+ 		request->handle = 0;
+-		memory->release();
+ 		MiniIOSurfaceDrop(s);
+ 		return kIOReturnSuccess;
+ 	}
+ 
++	if (s->splashMem != NULL) {
++		memory = IOMemoryDescriptor::withPhysicalAddress((IOPhysicalAddress) s->splashPa, mapped, kIODirectionInOut);
++	} else {
++		memory = IOSubMemoryDescriptor::withSubRange(s->memory, PAGE_SIZE, size, kIODirectionInOut);
++	}
++	if (memory == NULL) { OSSafeReleaseNULL(memory); MiniIOSurfaceDrop(s); return kIOReturnNoMemory; }
++
+ 	IOLockLock(gGPULock);
+-	for (uint32_t i = 0; i < GPU_BUFFERS; i++) {
+-		if (fBuffers[i].memory != NULL && fBuffers[i].surface == s) {
+-			b = &fBuffers[i];
+-			request->handle = i + 1;
+-			break;
+-		}
+-	}
++	b = findSurface(s, &request->handle);
+ 	if (b != NULL) {
+ 		memory->release();
+ 		MiniIOSurfaceDrop(s);
+ 	} else if (s->splashMem != NULL) {
+ 		if ((b = newBuffer(memory, 0, mapped, 0, &request->handle, 0, mapped)) != NULL) {
+-			b->memory = memory; b->kernel = NULL; b->flushSize = 0; b->surface = s; gGPUStat.surfaces++;
++			b->memory = memory; b->kernel = NULL; b->flushSize = 0; indexSurface(b, s); gGPUStat.surfaces++;
+ 		}
+ 	} else if ((b = newBuffer(s->memory, PAGE_SIZE, mapped,
+ 	    (gGPUCoherent && gGPUSurfaceCoherent != 0) ? GPU_BUFFER_COHERENT : 0, &request->handle, 0, size)) != NULL) {
+ 		b->memory = memory;
+ 		b->kernel = s->kbase + PAGE_SIZE;
+ 		b->flushSize = size;
+-		b->surface = s;
++		indexSurface(b, s);
+ 		gGPUStat.surfaces++;
+ 	}
+ 	gGPUStat.taking += mach_absolute_time() - began;
+@@ -1819,13 +1862,7 @@
+ 	}
+ 
+ 	IOLockLock(gGPULock);
+-	for (uint32_t i = 0; i < GPU_BUFFERS; i++) {
+-		if (fBuffers[i].memory != NULL && fBuffers[i].surface == s) {
+-			b = &fBuffers[i];
+-			request->handle = i + 1;
+-			break;
+-		}
+-	}
++	b = findSurface(s, &request->handle);
+ 	if (b != NULL) {
+ 		MiniIOSurfaceDrop(s);
+ 	} else if (gGPUClientSnapshot && s->snapshot != NULL) {
+@@ -1844,7 +1881,7 @@
+ 			copy->retain();
+ 			b->memory = copy;
+ 			b->kernel = (uint8_t *) copy->getBytesNoCopy();
+-			b->surface = s;
++			indexSurface(b, s);
+ 			b->seed = s->snapshotSeed;
+ 			gGPUStat.surfaces++;
+ 		}
+@@ -1869,7 +1906,7 @@
+ 			if ((b = newBuffer(copy, 0, mapped, 0, &request->handle)) != NULL) {
+ 				b->memory = copy;
+ 				b->kernel = (uint8_t *) copy->getBytesNoCopy();
+-				b->surface = s;
++				indexSurface(b, s);
+ 				gGPUStat.surfaces++;
+ 			} else {
+ 				copy->release();
+@@ -1880,7 +1917,7 @@
+ 		b->memory = s->client;
+ 		b->kernel = s->kpixels;
+ 		b->flushSize = length;
+-		b->surface = s;
++		indexSurface(b, s);
+ 		gGPUStat.surfaces++;
+ 	}
+ 	if (b != NULL && s->sid < 16) {
+@@ -1956,6 +1993,7 @@
+ 	uint64_t addresses[GPU_SUBMIT_CMDS];
+ 	uint32_t words[GPU_SUBMIT_CMDS], count = 0;
+ 	uint64_t began, nanos, again;
++	static uint64_t pushInterval, reportInterval;
+ 	IOReturn ret = kIOReturnBadArgument;
+ 
+ 	if (request->nr_cmds == 0 || request->nr_cmds > GPU_SUBMIT_CMDS || request->nr_bos == 0 || request->nr_bos > GPU_SUBMIT_BOS) {
+@@ -2021,7 +2059,11 @@
+ 	 * ordinary memory (gpu_cached=1).
+ 	 */
+ 	began = mach_absolute_time();
+-	nanoseconds_to_absolutetime(GPU_PUSH_AGAIN_MS * NSEC_PER_MSEC, &again);
++	if (!reportInterval) {
++		nanoseconds_to_absolutetime(GPU_PUSH_AGAIN_MS * NSEC_PER_MSEC, &pushInterval);
++		nanoseconds_to_absolutetime(5ULL * NSEC_PER_SEC, &reportInterval);
++	}
++	again = pushInterval;
+ 	for (uint32_t i = 0; i < request->nr_bos; i++) {
+ 		struct gpu_buffer * b = buffer(bos[i].handle);
+ 
+@@ -2177,12 +2219,14 @@
+ 	if (gGPUStat.since == 0) {
+ 		gGPUStat.since = began;
+ 	}
+-	absolutetime_to_nanoseconds(mach_absolute_time() - gGPUStat.since, &nanos);
+-	if (nanos >= 5 * NSEC_PER_SEC) {
++	if (mach_absolute_time() - gGPUStat.since >= reportInterval) {
++		absolutetime_to_nanoseconds(mach_absolute_time() - gGPUStat.since, &nanos);
+ 		uint64_t flushing, waiting, taking, worked;
+ 		uint32_t timed, by[7];
+ 
+ 		absolutetime_to_nanoseconds(gGPUStat.flushing, &flushing);
++		gGPUStat.waits += __atomic_exchange_n(&asyncWaits, 0u, __ATOMIC_RELAXED);
++		gGPUStat.waiting += __atomic_exchange_n(&asyncWaiting, 0ULL, __ATOMIC_RELAXED);
+ 		absolutetime_to_nanoseconds(gGPUStat.waiting, &waiting);
+ 		absolutetime_to_nanoseconds(gGPUStat.taking, &taking);
+ 		redwood_gpu_worked(&worked, &timed, by);
+@@ -2214,8 +2258,8 @@
+ 			absolutetime_to_nanoseconds(mach_absolute_time(), &at);
+ 			redwood_tl("RedwoodGPU: fence counters at_us=%llu interval_ms=%llu zero=%u zero_expired=%u "
+ 			    "timed=%u timed_expired=%u cpu_prep_expired=%u\n", at / 1000, nanos / NSEC_PER_MSEC,
+-			    gGPUStat.fenceZero, gGPUStat.fenceZeroExpired, gGPUStat.fenceTimed, gGPUStat.fenceTimedExpired,
+-			    gGPUStat.cpuPrepExpired);
++			    __atomic_exchange_n(&fenceZero, 0u, __ATOMIC_RELAXED), __atomic_exchange_n(&fenceZeroExpired, 0u, __ATOMIC_RELAXED), __atomic_exchange_n(&fenceTimed, 0u, __ATOMIC_RELAXED), __atomic_exchange_n(&fenceTimedExpired, 0u, __ATOMIC_RELAXED),
++			    __atomic_exchange_n(&cpuPrepExpired, 0u, __ATOMIC_RELAXED));
+ 		}
+ 		{
+ 			char by_pid[256];
+@@ -2249,10 +2293,12 @@
+ 		}
+ 		uint64_t v73At;
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &v73At);
+-		IOLog("v73 gpu us=%llu sub=%u bo=%u cmd=%u waits=%u wait_us=%llu flush_us=%llu timeout=%u prep=%u\n",
++		redwood_tl("v73 gpu us=%llu sub=%u bo=%u cmd=%u waits=%u wait_us=%llu flush_us=%llu timeout=%u prep=%u\n",
+ 		    v73At / 1000, gGPUStat.submissions, gGPUStat.maxBO, gGPUStat.maxCmd, gGPUStat.waits,
+ 		    waiting / 1000, flushing / 1000, __atomic_exchange_n(&v73TimedOut, 0u, __ATOMIC_RELAXED),
+ 		    __atomic_exchange_n(&v73PrepBusy, 0u, __ATOMIC_RELAXED));
++		redwood_tl("v74 submit us=%llu lookups=%u probes=%u hits=%u timed=%u work_us=%llu take_us=%llu\n",
++		    v73At / 1000, gGPUStat.lookups, gGPUStat.probes, gGPUStat.hits, timed, worked, taking / 1000);
+ 		bzero(&gGPUStat, sizeof(gGPUStat));
+ 	}
+ 	IOLockUnlock(gGPULock);
+@@ -2353,6 +2399,15 @@
+ 		break;
+ 	case kMsmGemNew:
+ 		ret = gemNew(&r.gemNew);
++		if (ret != kIOReturnSuccess) {
++			static uint32_t v73Failures;
++			if (__atomic_fetch_add(&v73Failures, 1u, __ATOMIC_RELAXED) < 32) {
++				uint64_t at;
++				absolutetime_to_nanoseconds(mach_absolute_time(), &at);
++				redwood_tl("v73 gemfail us=%llu pid=%d bytes=%llu ret=%#x\n",
++				    at / 1000, proc_selfpid(), (unsigned long long)r.gemNew.size, (unsigned)ret);
++			}
++		}
+ 		break;
+ 	case kMsmGemInfo:
+ 		ret = gemInfo(&r.gemInfo);
+@@ -2395,7 +2450,7 @@
+ 				ret = kIOReturnBusy;
+ 				if (patience_us == 0 && !(r.cpuPrep.op & MSM_PREP_NOSYNC)) {
+ 					if (gGPUFenceCounters) {
+-						__atomic_fetch_add(&gGPUStat.cpuPrepExpired, 1u, __ATOMIC_RELAXED);
++						__atomic_fetch_add(&cpuPrepExpired, 1u, __ATOMIC_RELAXED);
+ 					}
+ 					IOLockLock(gGPULock);
+ 					waitOver(&r.cpuPrep.timeout, fences[0]);
+@@ -2416,18 +2471,18 @@
+ 			uint64_t patience_us = microsecondsUntil(&r.waitFence.timeout, gGPUFenceUptime);
+ 			if (gGPUFenceCounters) {
+ 				if (patience_us == 0) {
+-					__atomic_fetch_add(&gGPUStat.fenceZero, 1u, __ATOMIC_RELAXED);
++					__atomic_fetch_add(&fenceZero, 1u, __ATOMIC_RELAXED);
+ 				} else {
+-					__atomic_fetch_add(&gGPUStat.fenceTimed, 1u, __ATOMIC_RELAXED);
++					__atomic_fetch_add(&fenceTimed, 1u, __ATOMIC_RELAXED);
+ 				}
+ 			}
+ 			if (!gpuWaitLockFree(r.waitFence.fence, patience_us)) {
+ 				if (patience_us) __atomic_fetch_add(&v73TimedOut, 1u, __ATOMIC_RELAXED);
+ 				if (gGPUFenceCounters) {
+ 					if (patience_us == 0) {
+-						__atomic_fetch_add(&gGPUStat.fenceZeroExpired, 1u, __ATOMIC_RELAXED);
++						__atomic_fetch_add(&fenceZeroExpired, 1u, __ATOMIC_RELAXED);
+ 					} else {
+-						__atomic_fetch_add(&gGPUStat.fenceTimedExpired, 1u, __ATOMIC_RELAXED);
++						__atomic_fetch_add(&fenceTimedExpired, 1u, __ATOMIC_RELAXED);
+ 					}
+ 				}
+ 				ret = kIOReturnTimeout;

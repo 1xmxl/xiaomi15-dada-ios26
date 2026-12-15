@@ -1,0 +1,102 @@
+--- a/redwood_adsp.c
++++ b/redwood_adsp.c
+@@ -3424,9 +3424,6 @@
+ 			qrtr_servers[found].port = control->words[3];
+ 		}
+ 		lck_mtx_unlock(&qrtr_srv_lock);
+-		if (control->words[0] == 400u && redwood_sensors_service_event != NULL) {
+-			redwood_sensors_service_event(true, control->words[2], control->words[3]);
+-		}
+ 		break;
+ 	case QRTR_DEL_SERVER:
+ 		printf("adsp: qrtr: service %u at node %u port %u has gone\n", control->words[0], control->words[2], control->words[3]);
+@@ -3437,9 +3434,6 @@
+ 			}
+ 		}
+ 		lck_mtx_unlock(&qrtr_srv_lock);
+-		if (control->words[0] == 400u && redwood_sensors_service_event != NULL) {
+-			redwood_sensors_service_event(false, 0, 0);
+-		}
+ 		break;
+ 	case QRTR_NEW_LOOKUP:
+ 		/* the DSP looks for a service of ours (a protection domain's locator, say): there are none yet */
+@@ -3453,9 +3447,6 @@
+ 		lck_mtx_lock(&qrtr_srv_lock);
+ 		bzero(qrtr_servers, sizeof(qrtr_servers));
+ 		lck_mtx_unlock(&qrtr_srv_lock);
+-		if (redwood_sensors_service_event != NULL) {
+-			redwood_sensors_service_event(false, 0, 0);
+-		}
+ 		break;
+ 	default:
+ 		break;
+@@ -4764,10 +4755,10 @@
+ 				b.charge_uah = (int32_t)((uint64_t)5300000 * percent / 10000);
+ 			}
+ 			b.usb_voltage_uv = (int32_t)bus;
+-			b.usb_temp_deci_c = -2730;
+-			b.usb_typec_compliant = -1;
+-			b.usb_scope = -1;
+-			b.typec_cc_orient = -1;
++
++
++
++
+ 			redwood_battery_report(&b);
+ 		}
+ 		if (round < 3 || round % 6 == 0 || !good) {
+@@ -4920,15 +4911,15 @@
+ 			b.usb_type = (int32_t)usb_type;
+ 			b.usb_voltage_uv = (int32_t)usb_volt;
+ 			b.usb_current_ua = (int32_t)usb_curr;
+-			b.usb_volt_max_uv = (int32_t)usb_volt_max;
+-			b.usb_curr_max_ua = (int32_t)usb_curr_max;
+-			b.usb_icl_ua = (int32_t)usb_icl;
+-			b.usb_adap_type = (int32_t)usb_adap_type;
+-			b.usb_real_type = (int32_t)usb_real_type;
+-			b.usb_temp_deci_c = usb_temp_deci_c;
+-			b.usb_typec_compliant = usb_typec_compliant;
+-			b.usb_scope = usb_scope;
+-			b.typec_cc_orient = typec_cc_orient;
++
++
++
++
++
++
++
++
++
+ 			redwood_battery_report(&b);
+ 
+ 			battmgr_soon = (b.external != prev_ext) || (b.status != prev_status) ||
+@@ -5379,9 +5370,6 @@
+ void
+ redwood_adsp_stop(void)
+ {
+-	if (redwood_sensors_adsp_down != NULL) {
+-		redwood_sensors_adsp_down();
+-	}
+ 	battmgr_stop();
+ 	redwood_sound_dsp_down();               /* the amplifiers, the stream and the port first, while the DSP still listens */
+ 	redwood_mic_dsp_down();                 /* and what the microphones' path has asked for */
+@@ -5407,9 +5395,6 @@
+ void
+ redwood_adsp_quiesce(void)
+ {
+-	if (redwood_sensors_quiesce != NULL) {
+-		redwood_sensors_quiesce();
+-	}
+ 	redwood_sound_quiesce();                /* the amplifiers off, whatever the DSP's state */
+ 	if (!dsp_started) {
+ 		return;
+@@ -5479,9 +5464,6 @@
+ 		redwood_sound_dsp_up();         /* (boot-arg sound=N: the speakers' path, redwood_sound.c) */
+ 		redwood_mic_dsp_up();           /* (boot-arg mic=N: the microphones' path, redwood_mic.c) */
+ 		battmgr_start();                /* (how the battery is, from the DSP; battmgr=0: not asked) */
+-		if (redwood_sensors_adsp_up != NULL) {
+-			redwood_sensors_adsp_up();
+-		}
+ 	} else {
+ 		tell("adsp: THE AUDIO DSP DID NOT COME UP: step %u failed (%s); see the kernel's own log for the steps\n", step + 1,
+ 		    last_write);

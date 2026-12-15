@@ -1,0 +1,106 @@
+--- a/bsd/dev/hakios_cputop.c
++++ b/bsd/dev/hakios_cputop.c
+@@ -118,12 +118,103 @@
+ 	}
+ }
+ 
++/*
++ * Trace just the compositor, launcher and search around interactions. Keep the
++ * existing system-wide sampler independent so enabling this diagnostic does not
++ * turn it into an expensive high-frequency process scan.
++ */
++enum { CPU_INTERACTION_MS = 100 };
++static const char * const interaction_names[] = {
++	"backboardd", "SpringBoard", "Spotlight", "ReportCrash",
++};
++static uint32_t cputop_interaction;
++extern uint64_t redwood_touch_activity;
++
++struct interaction_snapshot {
++	uint64_t time[sizeof(interaction_names) / sizeof(interaction_names[0])];
++	int pid[sizeof(interaction_names) / sizeof(interaction_names[0])];
++	uint32_t count[sizeof(interaction_names) / sizeof(interaction_names[0])];
++};
++
++static uint64_t
++interaction_us(uint64_t absolute)
++{
++	uint64_t ns;
++
++	absolutetime_to_nanoseconds(absolute, &ns);
++	return ns / NSEC_PER_USEC;
++}
++
++static int
++cputop_interaction_one(proc_t p, void *arg)
++{
++	struct interaction_snapshot *snapshot = arg;
++	const char *name = proc_best_name(p);
++
++	for (unsigned i = 0; i < sizeof(interaction_names) / sizeof(interaction_names[0]); i++) {
++		if (strcmp(name, interaction_names[i]) != 0) {
++			continue;
++		}
++		task_t task = proc_task(p);
++		if (task != TASK_NULL) {
++			struct recount_times_mach times = recount_task_times(task);
++			snapshot->time[i] += times.rtm_user + times.rtm_system;
++			snapshot->pid[i] = proc_pid(p);
++			snapshot->count[i]++;
++		}
++		break;
++	}
++	return PROC_RETURNED;
++}
++
++static void
++cputop_interaction_thread(void *arg __unused, wait_result_t w __unused)
++{
++	struct interaction_snapshot previous = {};
++	uint64_t previous_at = 0;
++
++	for (;;) {
++		delay_for_interval(CPU_INTERACTION_MS, NSEC_PER_MSEC);
++		uint64_t touch = __atomic_load_n(&redwood_touch_activity, __ATOMIC_RELAXED);
++		uint64_t now = mach_absolute_time();
++		if (touch == 0 || touch > now || interaction_us(now - touch) > 1000000) {
++			previous_at = 0;
++			continue;
++		}
++		struct interaction_snapshot latest = {};
++		proc_iterate(PROC_ALLPROCLIST, cputop_interaction_one, &latest, NULL, NULL);
++		uint64_t end = mach_absolute_time();
++		if (previous_at != 0 && interaction_us(now - previous_at) <= 250000) {
++			char delta[4][24];
++			for (unsigned i = 0; i < 4; i++) {
++				if (latest.count[i] == 1 && previous.count[i] == 1 &&
++				    latest.pid[i] == previous.pid[i] && latest.time[i] >= previous.time[i]) {
++					snprintf(delta[i], sizeof(delta[i]), "%llu",
++					    interaction_us(latest.time[i] - previous.time[i]));
++				} else {
++					strlcpy(delta[i], "?", sizeof(delta[i]));
++				}
++			}
++			redwood_tl("tl: cpu from %llu to %llu scan %llu backboardd %s SpringBoard %s Spotlight %s ReportCrash %s\n",
++			    interaction_us(previous_at), interaction_us(now), interaction_us(end - now),
++			    delta[0], delta[1], delta[2], delta[3]);
++		}
++		previous_at = now;
++		previous = latest;
++	}
++}
++
+ void hakios_cputop_start(void);
+ void
+ hakios_cputop_start(void)
+ {
+ 	thread_t thread;
+ 
++	if (PE_parse_boot_argn("cputop_interaction", &cputop_interaction, sizeof(cputop_interaction)) &&
++	    cputop_interaction != 0 &&
++	    kernel_thread_start(cputop_interaction_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
+ 	if (!PE_parse_boot_argn("cputop", &cputop_seconds, sizeof(cputop_seconds)) || cputop_seconds == 0) {
+ 		return;
+ 	}

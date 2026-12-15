@@ -1,0 +1,31 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2810,13 +2810,20 @@
+  // The pass's target size, its current scissor (x0, y0, x1, y1; the whole target until set) and the bounding box of the scissors its
+  // draws ran under (empty until a draw), for the SA row.
+  uint32_t _targetW,_targetH,_scissor[4],_drawn[4];
++ bool _measuredScissor;
+  uint32_t _tileW,_tileH;   // the pass's tile size (tileWidth, tileHeight)
+ }
+ @property(nonatomic) uint64_t passKey;   // colour 0 format | load << 16 | surface << 18 | big << 19
+ @end
++static const bool gReuseDrawArea=access("/private/var/ngpu/debug/reuse-draw-area",F_OK)==0;
+ @implementation NBRenderEncoder
+ - (void)noteDrawArea {
+  if(!_targetW)return;
++ if(gReuseDrawArea) {
++  // Unioning an unchanged scissor twice gives the same coverage.
++  if(_measuredScissor)return;
++  _measuredScissor=true;
++ }
+  if(_drawn[2]<=_drawn[0] || _drawn[3]<=_drawn[1]){memcpy(_drawn,_scissor,sizeof _drawn);return;}
+  _drawn[0]=std::min(_drawn[0],_scissor[0]);_drawn[1]=std::min(_drawn[1],_scissor[1]);
+  _drawn[2]=std::max(_drawn[2],_scissor[2]);_drawn[3]=std::max(_drawn[3],_scissor[3]);
+@@ -2830,6 +2837,7 @@
+   box[2]=std::max<uint32_t>(box[2],(uint32_t)x1);box[3]=std::max<uint32_t>(box[3],(uint32_t)y1);
+  }
+  memcpy(_scissor,box,sizeof _scissor);
++ _measuredScissor=false;
+ }
+ - (void)endEncoding {
+  if(_targetW) {

@@ -1,0 +1,382 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -182,6 +182,15 @@
+ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
+ static TUNABLE(uint32_t, gVSyncTrace, "fb_vsync_trace", 0);
+ static TUNABLE(uint32_t, gSwapCpuTrace, "fb_swap_cpu_trace", 0);
++static TUNABLE(uint32_t, gVsyncIdleHz, "fb_vsync_idle_hz", 30);
++static TUNABLE(uint32_t, gFBWakeFastVsync, "fb_wake_fast_vsync", 1);
++static volatile uint64_t gFBLastPresentAbs;     /* mach time of the latest SwapEnd (present()) */
++static volatile uint32_t gFBVsyncSlowed;        /* 1 while some client's VSync runs below the panel rate */
++static volatile uint64_t gFBVsyncSlowArms, gFBVsyncKicks;
++static thread_call_t gFBKickCall;
++static void fbVsyncKickAsync(void);
++extern "C" uint64_t redwood_touch_last;
++extern "C" bool hakios_dada_panel_is_off(void);
+ extern "C" uint64_t redwood_touch_activity;
+ /*
+  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
+@@ -1218,6 +1227,11 @@
+ 
+ 	uint64_t now = mach_absolute_time(), period, pause;
+ 
++	/* v54: something moves again: the VSync clock back to the panel rate if it was slowed down */
++	__atomic_store_n(&gFBLastPresentAbs, now, __ATOMIC_RELAXED);
++	if (__atomic_load_n(&gFBVsyncSlowed, __ATOMIC_ACQUIRE) != 0u) {
++		fbVsyncKickAsync();
++	}
+ 	/* (a frame that is late on the panel was late here already, or it was not: for telling whose it is) */
+ 	nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz() * 5 / 4, &period);
+ 	nanoseconds_to_absolutetime(FRAME_PAUSE * NSEC_PER_MSEC, &pause);
+@@ -1953,6 +1967,7 @@
+ 	thread_call_t           fVSyncCall;
+ 	uint64_t                fVSyncCount;
+ 	uint64_t                fVSyncTime;             /* when the refresh being waited for is due */
++	uint64_t                fVSyncLastSent;
+ 	bool                    fVSyncRunning;
+ 	bool                    fClosed;
+ 
+@@ -1961,6 +1976,7 @@
+ 	void armVSync(void);
+ 
+ public:
++	void wakeVSyncOnPanelOn(void);
+ 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
+ 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
+ 	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
+@@ -1970,7 +1986,228 @@
+ 	    IOExternalMethodDispatch * dispatch, OSObject * target, void * reference) APPLE_KEXT_OVERRIDE;
+ };
+ 
++/* ---- Pure VSync period helper (host-testable, FP_ARITH=0) -------------------------------------- */
++static inline uint64_t
++fb_vsync_period_ns(bool panel_off, uint32_t refresh_hz)
++{
++	if (panel_off) {
++		return 2000000000ULL;   /* v23 P0-B: 0.5 Hz (2000 ms) dark keepalive; instant wake via hakios_fb_panel_wake() */
++	}
++	uint32_t hz = refresh_hz != 0u ? refresh_hz : 60u;
++	return 1000000000ULL / (uint64_t)hz;
++}
++/* ---- End pure VSync period helper -------------------------------------------------------------- */
++
++/* ---- Pure v54 VSync idle-cadence helper (host-testable, FP_ARITH=0) ---------------------------- */
++#define FB_VSYNC_IDLE_GRACE_NS  2000000000ULL           /* full panel rate for 2 s after a swap or touch */
++#define FB_VSYNC_IDLE_DEEP_NS   5000000000ULL           /* 60 Hz until 5 s, then fb_vsync_idle_hz */
++
++static inline uint32_t
++fb_vsync_idle_hz_clamp(uint32_t hz)
++{
++	if (hz == 0u) {
++		return 0u;              /* off */
++	}
++	return hz < 20u ? 20u : (hz > 120u ? 120u : hz);
++}
++
++/*
++ * The VSync period for a lit panel: base_ns (the panel rate) unless nothing was presented and nothing
++ * touched for FB_VSYNC_IDLE_GRACE_NS; then never faster than 60 Hz, and after FB_VSYNC_IDLE_DEEP_NS never
++ * faster than idle_hz. Never shorter than base_ns; idle_hz == 0 keeps base_ns always.
++ */
++static inline uint64_t
++fb_vsync_idle_period_ns(uint64_t base_ns, uint64_t since_present_ns, uint64_t since_touch_ns, uint32_t idle_hz)
++{
++	uint64_t want;
++
++	idle_hz = fb_vsync_idle_hz_clamp(idle_hz);
++	if (idle_hz == 0u || base_ns == 0u) {
++		return base_ns;
++	}
++	if (since_present_ns < FB_VSYNC_IDLE_GRACE_NS || since_touch_ns < FB_VSYNC_IDLE_GRACE_NS) {
++		return base_ns;
++	}
++	if (since_present_ns < FB_VSYNC_IDLE_DEEP_NS) {
++		want = 1000000000ULL / (idle_hz > 60u ? (uint64_t)idle_hz : 60ULL);
++	} else {
++		want = 1000000000ULL / (uint64_t)idle_hz;
++	}
++	return want > base_ns ? want : base_ns;
++}
++/* ---- End pure v54 VSync idle-cadence helper ---------------------------------------------------- */
++
++/* ---- Pure v57 panel-wake VSync first-tick deadline helper (host-testable, FP_ARITH=0) ---------- */
++#define FB_VSYNC_WAKE_LEAD_NS   1000000ULL              /* 1 ms fast first tick when >=1 period elapsed */
++
++static inline uint64_t
++fb_vsync_wake_deadline_ticks(uint64_t now, uint64_t last_sent, uint64_t period, uint64_t fast_lead)
++{
++	if (period == 0u) {
++		return now;
++	}
++	if (fast_lead > period / 4u) {
++		fast_lead = period / 4u;
++	}
++	if (last_sent == 0u) {
++		return now + period;
++	}
++	uint64_t earliest = last_sent + period;
++	if (now >= last_sent && (now - last_sent) >= period) {
++		return now + fast_lead;
++	}
++	return earliest > now ? earliest : (now + fast_lead);
++}
++/* ---- End pure v57 panel-wake VSync first-tick deadline helper ---------------------------------- */
++
++/* ---- Pure v58-w6 120Hz VSync critical-leeway selector (host-testable, FP_ARITH=0) -------------- */
++/*
++ * Eliminate XNU timer-coalescing jitter (1-10 ms slop) on active full-rate 120 Hz VSync ticks
++ * while preserving default kernel timer coalescing during dark standby (0.5 Hz) and bright-idle
++ * ProMotion step-down (60/30 Hz) so dark and static-screen C4 power savings stay 100% intact.
++ */
++static inline bool
++fb_vsync_use_critical_leeway(bool panel_off, uint64_t period_ns, uint64_t base_ns)
++{
++	return !panel_off && base_ns > 0ULL && period_ns <= base_ns;
++}
++/* ---- End pure v58-w6 120Hz VSync critical-leeway selector -------------------------------------- */
++
++/* ---- Pure v58-w14 dark 0.5Hz VSync background coalescing leeway (host-testable, FP_ARITH=0) ---- */
++static inline uint64_t __attribute__((unused))
++fb_vsync_dark_leeway_ns_w14(bool panel_off, uint64_t period_ns)
++{
++	/* Only coalesce dark OLED-off 0.5 Hz VSync (2000 ms); bright 120/60/30 Hz stay 100% untouched. */
++	if (!panel_off || period_ns < 1000000000ULL) {
++		return 0ULL;
++	}
++	return 250000000ULL;
++}
++/* ---- End pure v58-w14 dark 0.5Hz VSync background coalescing leeway ---------------------------- */
++
+ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
++
++/* Active VSync client registry (lock order: gFBClientsLock -> client->fLock; never nested in clientClose). */
++#define kFBMaxTrackedClients 16u
++static IOLock * gFBClientsLock;
++static IOMobileFramebufferUserClient * gFBClients[kFBMaxTrackedClients];
++
++static void
++fbRegisterClient(IOMobileFramebufferUserClient * client)
++{
++	if (gFBClientsLock == NULL || client == NULL) {
++		return;
++	}
++	IOLockLock(gFBClientsLock);
++	for (unsigned i = 0; i < kFBMaxTrackedClients; i++) {
++		if (gFBClients[i] == client) {
++			IOLockUnlock(gFBClientsLock);
++			return;
++		}
++	}
++	for (unsigned i = 0; i < kFBMaxTrackedClients; i++) {
++		if (gFBClients[i] == NULL) {
++			gFBClients[i] = client;
++			break;
++		}
++	}
++	IOLockUnlock(gFBClientsLock);
++}
++
++static void
++fbUnregisterClient(IOMobileFramebufferUserClient * client)
++{
++	if (gFBClientsLock == NULL || client == NULL) {
++		return;
++	}
++
++	IOLockLock(gFBClientsLock);
++	for (unsigned i = 0; i < kFBMaxTrackedClients; i++) {
++		if (gFBClients[i] == client) {
++			gFBClients[i] = NULL;
++		}
++	}
++	IOLockUnlock(gFBClientsLock);
++}
++void
++IOMobileFramebufferUserClient::wakeVSyncOnPanelOn(void)
++{
++	if (fLock == NULL) {
++		return;
++	}
++	IOLockLock(fLock);
++	if (fVSyncRunning && !fClosed && fVSyncCall != NULL) {
++		if (gFBWakeFastVsync != 0u && !hakios_dada_panel_is_off()) {
++			uint64_t now = mach_absolute_time(), period = 0, lead = 0;
++
++			nanoseconds_to_absolutetime(fb_vsync_period_ns(false, refreshHz()), &period);
++			nanoseconds_to_absolutetime(FB_VSYNC_WAKE_LEAD_NS, &lead);
++			fVSyncTime = fb_vsync_wake_deadline_ticks(now, fVSyncLastSent, period, lead);
++			thread_call_enter_delayed_with_leeway(fVSyncCall, NULL, fVSyncTime, 0,
++			    THREAD_CALL_DELAY_SYS_CRITICAL);
++		} else {
++			fVSyncTime = 0;
++			armVSync();
++		}
++	}
++	IOLockUnlock(fLock);
++}
++
++extern "C" void hakios_fb_panel_wake(void);
++extern "C" void
++hakios_fb_panel_wake(void)
++{
++	if (gFBWakeFastVsync != 0u && !hakios_dada_panel_is_off()) {
++		/* v57 (Hazard B): refresh idle-VSync grace anchor on panel wake so power-button wake
++		 * after >=2-5s dark starts immediately at full panel Hz (120 Hz), never 60/30 Hz. */
++		__atomic_store_n(&gFBLastPresentAbs, mach_absolute_time(), __ATOMIC_RELAXED);
++		__atomic_store_n(&gFBVsyncSlowed, 0u, __ATOMIC_RELEASE);
++	}
++	if (gFBClientsLock == NULL) {
++		return;
++	}
++	IOLockLock(gFBClientsLock);
++	for (unsigned i = 0; i < kFBMaxTrackedClients; i++) {
++		IOMobileFramebufferUserClient * c = gFBClients[i];
++		if (c != NULL) {
++			c->wakeVSyncOnPanelOn();
++		}
++	}
++	IOLockUnlock(gFBClientsLock);
++}
++
++/*
++ * v54: the VSync clock back to the panel rate (a swap came, or a touch). From any context: the work is a
++ * thread call, which takes the clients' locks (gFBClientsLock -> client->fLock, as hakios_fb_panel_wake()).
++ */
++static void
++fbVsyncKickFired(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
++{
++	__atomic_store_n(&gFBVsyncSlowed, 0u, __ATOMIC_RELEASE);
++	(void) __atomic_add_fetch(&gFBVsyncKicks, 1u, __ATOMIC_RELAXED);
++	if (!hakios_dada_panel_is_off()) {
++		hakios_fb_panel_wake();
++	}
++}
++
++static void
++fbVsyncKickAsync(void)
++{
++	thread_call_t call = __atomic_load_n(&gFBKickCall, __ATOMIC_ACQUIRE);
++
++	if (call != NULL) {
++		(void) thread_call_enter(call);
++	}
++}
++
++extern "C" void hakios_fb_touch_kick(void);
++extern "C" void
++hakios_fb_touch_kick(void)
++{
++	if (__atomic_load_n(&gFBVsyncSlowed, __ATOMIC_ACQUIRE) != 0u) {
++		fbVsyncKickAsync();
++	}
++}
+ 
+ bool
+ IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties)
+@@ -1996,7 +2233,9 @@
+ 	}
+ 	fLock = IOLockAlloc();
+ 	fVSyncCall = thread_call_allocate(&IOMobileFramebufferUserClient::vsyncFired, this);
+-	return fLock != NULL && fVSyncCall != NULL;
++	if (fLock == NULL || fVSyncCall == NULL) return false;
++	fbRegisterClient(this);
++	return true;
+ }
+ 
+ IOReturn
+@@ -2007,6 +2246,7 @@
+ 		fClosed = true;
+ 		IOLockUnlock(fLock);
+ 	}
++	fbUnregisterClient(this);
+ 	if (fVSyncCall != NULL) {
+ 		thread_call_cancel_wait(fVSyncCall);
+ 	}
+@@ -2019,6 +2259,7 @@
+ void
+ IOMobileFramebufferUserClient::free(void)
+ {
++	fbUnregisterClient(this);
+ 	if (fVSyncCall != NULL) {
+ 		thread_call_cancel_wait(fVSyncCall);
+ 		thread_call_free(fVSyncCall);
+@@ -2078,13 +2319,53 @@
+ {
+ 	uint64_t period, now = mach_absolute_time();
+ 
+-	/* one refresh after the last, not after whenever we got round to this: the rate does not drift */
+-	nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz(), &period);
++	/* one refresh after the last; pace down to 0.5 Hz (2000 ms) while OLED is off; instant wake via hakios_fb_panel_wake() */
++	uint64_t period_ns = fb_vsync_period_ns(false, refreshHz());
++	bool panelOff = (period_ns == 2000000000ULL);
++	uint64_t base_ns = period_ns;
++	if (!panelOff && gFBClientsLock != NULL && gFBKickCall != NULL && !hakios_dada_panel_is_off()) {
++		/* v54: a static lit picture: 60 Hz after 2 s, fb_vsync_idle_hz after 5 s (ProMotion-like idle cadence) */
++		uint64_t sinceP = 0, sinceT = 0;
++		uint64_t lastP = __atomic_load_n(&gFBLastPresentAbs, __ATOMIC_RELAXED);
++		uint64_t lastT = __atomic_load_n(&redwood_touch_last, __ATOMIC_RELAXED);
++
++		absolutetime_to_nanoseconds(lastP != 0 && now > lastP ? now - lastP : 0, &sinceP);
++		absolutetime_to_nanoseconds(lastT != 0 && now > lastT ? now - lastT : 0, &sinceT);
++		if (lastP == 0) {
++			sinceP = 0;     /* nothing presented yet (boot): stay at the panel rate */
++		}
++		if (lastT == 0) {
++			sinceT = ~0ULL; /* never touched: only the swaps count */
++		}
++		period_ns = fb_vsync_idle_period_ns(base_ns, sinceP, sinceT, gVsyncIdleHz);
++		if (period_ns > base_ns) {
++			if (__atomic_exchange_n(&gFBVsyncSlowed, 1u, __ATOMIC_ACQ_REL) == 0u) {
++				(void) __atomic_add_fetch(&gFBVsyncSlowArms, 1u, __ATOMIC_RELAXED);
++			}
++		} else if (__atomic_load_n(&gFBVsyncSlowed, __ATOMIC_RELAXED) != 0u) {
++			/* Wave-22: clear stale slowed flag once back at full 120 Hz to avoid redundant touch-kick thread_calls. */
++			__atomic_store_n(&gFBVsyncSlowed, 0u, __ATOMIC_RELEASE);
++		}
++	}
++	nanoseconds_to_absolutetime(period_ns, &period);
+ 	fVSyncTime += period;
+ 	if (fVSyncTime <= now || fVSyncTime > now + 2 * period) {
+ 		fVSyncTime = now + period;
+ 	}
+-	thread_call_enter_delayed(fVSyncCall, fVSyncTime);
++	if (fb_vsync_use_critical_leeway(panelOff, period_ns, base_ns)) {
++		thread_call_enter_delayed_with_leeway(fVSyncCall, NULL, fVSyncTime, 0,
++		    THREAD_CALL_DELAY_SYS_CRITICAL);
++	} else {
++		uint64_t dark_leeway_ns = fb_vsync_dark_leeway_ns_w14(panelOff, period_ns);
++		if (dark_leeway_ns != 0ULL) {
++			uint64_t dark_leeway_abs = 0;
++			nanoseconds_to_absolutetime(dark_leeway_ns, &dark_leeway_abs);
++			thread_call_enter_delayed_with_leeway(fVSyncCall, NULL, fVSyncTime, dark_leeway_abs,
++			    THREAD_CALL_DELAY_SYS_BACKGROUND | THREAD_CALL_DELAY_LEEWAY);
++		} else {
++			thread_call_enter_delayed(fVSyncCall, fVSyncTime);
++		}
++	}
+ }
+ 
+ /*
+@@ -2105,6 +2386,7 @@
+ 		fVSyncRunning = false;
+ 	} else {
+ 		fVSyncCount++;
++		fVSyncLastSent = now;
+ 		setAsyncReference64(ref, fPorts[kFBNotifyVSync], fCallbacks[kFBNotifyVSync], fRefcons[kFBNotifyVSync], fTask);
+ 		args[0] = (uint32_t) now;
+ 		args[1] = now >> 32;
+@@ -2501,6 +2783,14 @@
+ void
+ MiniIOMobileFramebufferStart(IOService * provider)
+ {
++	if (gFBClientsLock == NULL) {
++		gFBClientsLock = IOLockAlloc();
++	}
++	if (__atomic_load_n(&gFBKickCall, __ATOMIC_ACQUIRE) == NULL) {
++		thread_call_t call = thread_call_allocate(&fbVsyncKickFired, NULL);
++
++		__atomic_store_n(&gFBKickCall, call, __ATOMIC_RELEASE);
++	}
+ 	IOMobileFramebuffer * fb = OSTypeAlloc(IOMobileFramebuffer);
+ 
+ 	if (fb == NULL || !fb->init() || !fb->attach(provider)) {

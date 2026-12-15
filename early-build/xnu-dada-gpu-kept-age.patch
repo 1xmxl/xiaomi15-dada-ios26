@@ -1,0 +1,55 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -264,6 +264,7 @@
+ 	uint32_t releaseDeferred;
+ 	uint32_t compositorPoolByteEvictions;
+ 	uint32_t compositorPoolSlotEvictions;
++	uint32_t keptAgeRaces, keptAgeMatches;
+ } gGPUStat;
+ 
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+@@ -696,6 +697,7 @@
+ /* K90 AnnibaleGPUMemory.inc (832b78b) uses 256 MiB. Compare it on the compositor only. */
+ #define GPU_KEPT_COMPOSITOR_BYTES (256ull << 20)
+ static TUNABLE(uint32_t, gGPUCompositorPool, "gpu_compositor_pool_256", 0);
++static TUNABLE(uint32_t, gGPUKeptAgeGuard, "gpu_kept_age_guard", 1);
+ #define GPU_KEPT_SECONDS        60              /* a buffer not asked for again in so long is let go */
+ #define GPU_KEEP_FROM           (256u << 10)    /* bytes: smaller ones are not worth it */
+ static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
+@@ -1048,11 +1050,21 @@
+ 	for (uint32_t i = 0; i < GPU_KEPT; i++) {
+ 		struct gpu_kept * k = &fKept[i];
+ 
+-		if (k->memory != NULL && began - k->since > old) {
++		if (k->memory == NULL) {
++			continue;
++		}
++		const bool matches = k->size == size && k->flags == request->flags;
++		const bool returnedWhileLocking = k->since > began;
++		if (returnedWhileLocking && !fYields) {
++			gGPUStat.keptAgeRaces++;
++			gGPUStat.keptAgeMatches += matches;
++		}
++		/* began precedes the lock acquisition. Another thread may have returned this buffer since then. */
++		if ((!gGPUKeptAgeGuard || !returnedWhileLocking) && began - k->since > old) {
+ 			dropKept(k);
+-		}
+-
+-		if (k->memory != NULL && k->size == size && k->flags == request->flags && (found == NULL || k->since > found->since)) {
++			continue;
++		}
++		if (matches && (found == NULL || k->since > found->since)) {
+ 			found = k;
+ 		}
+ 	}
+@@ -1674,6 +1686,10 @@
+ 			    gGPUStat.releaseDeferred, total / NSEC_PER_USEC, max / NSEC_PER_USEC,
+ 			    gGPUStat.compositorPoolByteEvictions, gGPUStat.compositorPoolSlotEvictions, gGPUCompositorPool ? 256u : 160u);
+ 		}
++		if (gGPUStat.keptAgeRaces != 0) {
++			IOLog("RedwoodGPU: kept-age guard=%u concurrent=%u matching=%u\n",
++			    gGPUKeptAgeGuard != 0, gGPUStat.keptAgeRaces, gGPUStat.keptAgeMatches);
++		}
+ 		if (gGPUStat.hostTrackedBytes || gGPUStat.hostReadOnlyBytes || gGPUStat.hostFlushedBytes) {
+ 			IOLog("RedwoodGPU: host-cache/sub: rw_flushed=%llu KB ro_skipped=%llu KB track_skipped=%llu KB\n",
+ 			    gGPUStat.hostFlushedBytes / gGPUStat.submissions / 1024,

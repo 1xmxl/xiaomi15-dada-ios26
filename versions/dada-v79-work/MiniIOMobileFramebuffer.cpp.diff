@@ -1,0 +1,230 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -41,6 +41,9 @@
+ 
+ #include "MiniIOSurface.h"
+ #include "MiniFramebufferIsland.h"
++
++IOLock *MiniIOSurfaceBeginPresent(MiniIOSurface *, uint32_t, bool *);
++extern "C" void hakios_dada_scanout_report_slot(void);
+ 
+ extern "C" void redwood_tl(const char * format, ...) __printflike(1, 2);
+ /* dada: the display controller showing the frames from buffers of its own (bsd/dev/hakios_dada_dpu.c, dadascan=1) */
+@@ -303,6 +306,9 @@
+ 	uint8_t         fSwap[SWAP_QUEUE][SWAP_KEEP];   /* the swaps on their way to the panel (fb_queue), from fSwapFirst on */
+ 	MiniIOSurface * fSwapSurfaces[SWAP_QUEUE][SWAP_LAYERS]; /* ... their surfaces, held from SwapEnd on: their maker may let go of them */
+ 	unsigned        fSwapFirst, fSwapsWaiting;
++	uint32_t        fEnqueuedDraw[SWAP_QUEUE][SWAP_LAYERS];
++	uint32_t        fGateBusy, fSuperseded, fKickFailed;
++	bool superseded(unsigned layer, MiniIOSurface *s, uint32_t now, uint32_t last);
+ 	/*
+ 	 * ... and not whenever the GPU happens to be done, but on a beat of the refresh rate
+ 	 * (boot-arg fb_beat=0: at once): frames then follow each other at an even pace whatever
+@@ -385,7 +391,7 @@
+ 	MiniIOSurface * fScanDeferred;
+ 	uint32_t        fScanDeferredCount;
+ 	uint32_t        fScanPreempted, fScanRetried;
+-	uint32_t        fScanChangedBeforeKick, fScanChangedDuringKick;
++	uint32_t        fScanChangedBeforeKick;
+ 	IOLock *        fRetireLock;
+ 	bool            fRetireStarted;
+ 	uint64_t        fRetireGen, fRetireDoneGen;
+@@ -1272,6 +1278,7 @@
+ 		if (fSwapSurfaces[slot][layer] != NULL) {
+ 			/* Keep IOSurfaceIsInUse() true until presenter() finishes scanout()/drawLayer(). */
+ 			MiniIOSurfaceSetKernelUse(fSwapSurfaces[slot][layer], 1);
++			fEnqueuedDraw[slot][layer] = __atomic_load_n(&fSwapSurfaces[slot][layer]->drawn, __ATOMIC_ACQUIRE);
+ 		}
+ 	}
+ 	fSwapsWaiting++;
+@@ -1411,7 +1418,9 @@
+ 		MiniIOSurfaceDrop(fScanDeferred);
+ 		fScanDeferred = NULL;
+ 	}
+-	return true;
++	/* The first flip or a repeat can have a pending latch and no old
++	 * reference. Never sleep for that latch inside the splash gate. */
++	return !hakios_dada_scanout_pending() || hakios_dada_scanout_wait_latch(20000);
+ }
+ 
+ /*
+@@ -1433,15 +1442,6 @@
+ 		const bool usePipe = fRetireStarted && pipeWanted;
+ 
+ 		uint64_t flipBegan = mach_absolute_time();
+-		if (fIsland.h != 0 && s->pixels() != NULL &&
+-		    s->info.bytesPerRow >= (uint32_t) (fIsland.x0 + fIsland.w) * 4u) {
+-			const bool l10r = (s->info.pixelFormat == 0x6c313072u);
+-			uint8_t * base = s->pixels();
+-			for (int32_t y = fIsland.y0; y < fIsland.y0 + fIsland.h; y++) {
+-				fb_island_row_zc(&fIsland, y, (uint32_t *) (void *) (base + (size_t) y * s->info.bytesPerRow), l10r);
+-			}
+-			__asm__ volatile ("dsb sy" ::: "memory");
+-		}
+ 		MiniIOSurface * held = NULL;
+ 		if (fScanLiveSurface != s) {
+ 			held = MiniIOSurfaceCopy(s->sid);
+@@ -1455,20 +1455,34 @@
+ 			PE_initialize_console(NULL, kPEGraphicsMode);
+ 			fGraphics = true;
+ 		}
+-		/* Never publish a surface acquired for a different draw. A new render
+-		 * after the CPU mask was applied may also have overwritten that mask.
+-		 * Leave the last complete frame live and wait for the producer's swap. */
+-		const uint32_t current = __atomic_load_n(&s->drawn, __ATOMIC_ACQUIRE);
+-		*defer = current != prepared;
+-		if (*defer) ++fScanChangedBeforeKick;
+-		if (*defer || !hakios_dada_scanout_present_slot(s->splashSlot, s->info.bytesPerRow, s->info.width, s->info.height)) {
++		/* Serialize with submit from before its doorbell to publication
++		 * of its fence. Never sleep for a GPU fence or latch under this gate. */
++		bool changed = false, kicked = false;
++		IOLock *gate = MiniIOSurfaceBeginPresent(s, prepared, &changed);
++		if (gate) {
++			if (fIsland.h != 0 && s->pixels() != NULL &&
++			    s->info.bytesPerRow >= (uint32_t) (fIsland.x0 + fIsland.w) * 4u) {
++				const bool l10r = (s->info.pixelFormat == 0x6c313072u);
++				uint8_t * base = s->pixels();
++				for (int32_t y = fIsland.y0; y < fIsland.y0 + fIsland.h; y++) {
++					fb_island_row_zc(&fIsland, y, (uint32_t *) (void *) (base + (size_t) y * s->info.bytesPerRow), l10r);
++				}
++				__asm__ volatile ("dsb sy" ::: "memory");
++			}
++			kicked = hakios_dada_scanout_present_slot(s->splashSlot, s->info.bytesPerRow, s->info.width, s->info.height);
++			IOLockUnlock(gate);
++			if (kicked) hakios_dada_scanout_report_slot();
++			else ++fKickFailed;
++		} else if (changed) ++fScanChangedBeforeKick;
++		else ++fGateBusy;
++		*defer = !kicked;
++		if (!kicked) {
+ 			if (held != NULL) {
+ 				MiniIOSurfaceSetKernelUse(held, -1);
+ 				MiniIOSurfaceDrop(held);
+ 			}
+ 			return false;
+ 		}
+-		if (__atomic_load_n(&s->drawn, __ATOMIC_ACQUIRE) != prepared) ++fScanChangedDuringKick;
+ 		fScanCopying += mach_absolute_time() - flipBegan;
+ 		MiniIOSurface * prev = NULL;
+ 		if (held != NULL) {
+@@ -1611,6 +1625,40 @@
+ 	return base_ms;
+ }
+ 
++/* Fence numbers include reads. Never use their numeric order to compare
++ * different surfaces. Only omit an ambiguous single-layer update if the
++ * next queue entry already replaces it with a complete, distinct frame.
++ * The presenter owns the head until show returns. */
++bool
++IOMobileFramebuffer::superseded(unsigned layer, MiniIOSurface *s, uint32_t now, uint32_t last)
++{
++	const uint32_t queued = fEnqueuedDraw[fSwapFirst][layer];
++	if (!now || !queued || (now != last && (queued == now || queued == last))) return false;
++	if (!IOLockTryLock(fSwapLock)) return false;
++	bool skip = false;
++	if (fSwapsWaiting > 1) {
++		const unsigned n = (fSwapFirst + 1) % SWAP_QUEUE;
++		const uint8_t *next = fSwap[n];
++		MiniIOSurface *other = fSwapSurfaces[n][layer];
++		int32_t d[4];
++		memcpy(d, next + SWAP_DEST(layer), sizeof(d));
++		if (other && other != s && other->splashSlot >= 0 &&
++		    other->info.width == fWidth && other->info.height == fHeight &&
++		    other->info.bytesPerElement == 4 && other->info.planeCount == 0 &&
++		    swapWord(next, SWAP_LAYERS_SET) == (1u << layer) &&
++		    swapWord(next, SWAP_LAYERS_CLEARED) == 0 &&
++		    !d[0] && !d[1] && ((!d[2] && !d[3]) ||
++		    ((uint32_t)d[2] == fWidth && (uint32_t)d[3] == fHeight))) {
++			const uint32_t ticket = __atomic_load_n(&other->drawn, __ATOMIC_ACQUIRE);
++			skip = ticket && ticket == fEnqueuedDraw[n][layer];
++			for (unsigned i = 0; i < SHOWN_SLOTS; ++i)
++				if (fShown[i].sid == other->sid && fShown[i].drawn == ticket) skip = false;
++		}
++	}
++	IOLockUnlock(fSwapLock);
++	return skip;
++}
++
+ void
+ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+ {
+@@ -1627,6 +1675,7 @@
+ 			return;
+ 		}
+ 	}
++	uint32_t previousDraw[SWAP_LAYERS] = {};
+ 	uint32_t observed[SWAP_LAYERS] = {};
+ 	uint64_t began = mach_absolute_time(), nanos, ready, shown, drawn;
+ 	const uint64_t traceStart = gVSyncTrace && traceTouch(began) ? began : 0;
+@@ -1678,12 +1727,7 @@
+ 		} else if (slot < SHOWN_SLOTS) {
+ 			fShown[slot].staleStreak = 0;
+ 		}
+-		if (slot == SHOWN_SLOTS) {
+-			slot = fShownNext++ % SHOWN_SLOTS;
+-			fShown[slot].sid = s->sid;
+-			fShown[slot].staleStreak = 0;
+-		}
+-		fShown[slot].drawn = curDrawn;
++		if (slot < SHOWN_SLOTS) previousDraw[layer] = fShown[slot].drawn;
+ 	}
+ 	const uint64_t traceStale = traceStart != 0 ? mach_absolute_time() : 0;
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+@@ -1805,6 +1849,13 @@
+ 			if (candidate != NULL) {
+ 				const uint32_t latest = __atomic_load_n(&candidate->drawn, __ATOMIC_ACQUIRE);
+ 				prepared = latest;
++				if (candidate == surfaces[singleIdx] && candidate->splashSlot >= 0 &&
++				    set == (1u << singleIdx) && !cleared &&
++				    superseded(singleIdx, candidate, latest, previousDraw[singleIdx])) {
++					++fSuperseded;
++					IOLockUnlock(fLock);
++					return;
++				}
+ 				if (latest != observed[singleIdx] || candidate != surfaces[singleIdx]) {
+ 					++fScanRetried;
+ 					if (!MiniIOSurfaceDrawn(candidate, 0)) {
+@@ -1820,6 +1871,7 @@
+ 			}
+ 			scanned = scanout(fRetained[singleIdx].surface, fRetained[singleIdx].src, fRetained[singleIdx].dst, &defer, prepared);
+ 			if (defer) { IOLockUnlock(fLock); return; }
++			if (scanned && candidate == surfaces[singleIdx]) observed[singleIdx] = prepared;
+ 		}
+ 	}
+ 	if (fScan && !scanned) {
+@@ -1901,6 +1953,20 @@
+ 				recorded = s;   /* (recorded once the frame is in the panel's memory: see below) */
+ 			}
+ 		}
++	}
++	/* An aborted swap must not poison the next freshness check. Only
++	 * record a ticket after a successful presentation, never at enqueue. */
++	for (unsigned layer = 0; layer < SWAP_LAYERS; ++layer) {
++		MiniIOSurface *s = surfaces[layer];
++		if (!s || s != fRetained[layer].surface) continue;
++		unsigned slot = 0;
++		while (slot < SHOWN_SLOTS && fShown[slot].sid != s->sid) ++slot;
++		if (slot == SHOWN_SLOTS) {
++			slot = fShownNext++ % SHOWN_SLOTS;
++			fShown[slot].sid = s->sid;
++			fShown[slot].staleStreak = 0;
++		}
++		fShown[slot].drawn = observed[layer];
+ 	}
+ 	drawn = mach_absolute_time();
+ 	if (recorded != NULL) {
+@@ -1950,10 +2016,10 @@
+ 		IOLog("v73 frame us=%llu frames=%u avg_us=%llu peak_us=%llu late=%u lost=%u stale=%u shown=%u\n",
+ 		    frameAt / 1000, fStatFrames, waiting / fStatFrames / 1000, peakWait / 1000,
+ 		    fStatSwapsLate, fStatLost, fStatStale, fStatStaleShown);
+-		if (fScanChangedBeforeKick || fScanChangedDuringKick) {
+-			redwood_tl("v78 draw changed before=%u during=%u\n",
+-			    fScanChangedBeforeKick, fScanChangedDuringKick);
+-			fScanChangedBeforeKick = fScanChangedDuringKick = 0;
++		if (fScanChangedBeforeKick || fGateBusy || fSuperseded || fKickFailed) {
++			redwood_tl("v79 scan changed=%u busy=%u replaced=%u failed=%u\n",
++			    fScanChangedBeforeKick, fGateBusy, fSuperseded, fKickFailed);
++			fScanChangedBeforeKick = fGateBusy = fSuperseded = fKickFailed = 0;
+ 		}
+ 		fStatPeakWait = 0;
+ 		fStatSwapsLate = fStatStale = fStatStaleShown = 0;

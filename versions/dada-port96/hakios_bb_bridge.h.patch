@@ -1,0 +1,29 @@
+--- a/hakios_bb_bridge.h
++++ b/hakios_bb_bridge.h
+@@ -352,6 +352,8 @@
+ };
+ 
+ struct hakios_bb_qmux {
++	/* D96: keep identity across slot reuse, including shared NAS ports. */
++	uint64_t next_generation, generation[HAKIOS_BB_MAX_CLIENTS];
+ 	struct hakios_bb_qmi_server servers[HAKIOS_BB_MAX_SERVERS];
+ 	struct hakios_bb_qmi_client clients[HAKIOS_BB_MAX_CLIENTS];
+ 	uint8_t  last_cid[HAKIOS_BB_QMUX_CHANNELS + 1U][256];
+@@ -461,6 +463,8 @@
+ 	uint32_t local_port;
+ 	uint32_t node;
+ 	uint32_t port;
++	uint32_t owner_slot;
++	uint64_t owner_generation;
+ 	uint32_t modem_len;     /* bytes written into caller's modem_sdu buffer (ACT_TO_MODEM) */
+ 	uint32_t host_count;    /* 1 or 2 frames written into host_out[] (ACT_TO_HOST) */
+ 	uint32_t host_len[2];
+@@ -486,6 +490,8 @@
+ 
+ bool     hakios_bb_is_local_service(uint32_t service);
+ uint32_t hakios_bb_qmux_svc_bucket(uint8_t service);
++bool hakios_bb_qmux_current96(const struct hakios_bb_qmux *q, uint32_t slot,
++    uint64_t generation, uint32_t node, uint32_t port);
+ void     hakios_bb_qmux_init(struct hakios_bb_qmux *q);
+ void     hakios_bb_qmux_set_ipa_ep(struct hakios_bb_qmux *q, uint32_t ep_type, uint32_t iface_id);
+ void     hakios_bb_qmux_set_nas_callstate_pt(struct hakios_bb_qmux *q, bool enable);

@@ -1,0 +1,70 @@
+--- a/MiniFramebufferYuv.inc
++++ b/MiniFramebufferYuv.inc
+@@ -832,7 +832,7 @@
+  * multi-layer swaps or biplanar YUV ('420v'/'420f'/'x420'/'xf20') video overlays composite
+  * back-to-front (3 -> 0) into cached fCompRow and stream aligned 64-bit writes to fBase.
+  */
+-void
++bool
+ IOMobileFramebuffer::showLayers(const uint8_t * swap, MiniIOSurface ** surfaces, uint32_t set,
+     bool report, uint32_t * layersOut, MiniIOSurface ** recordedOut)
+ {
+@@ -872,11 +872,12 @@
+ 				}
+ 			}
+ 		}
+-		return;
++		return (set & 0xfu) && fGraphics;
+ 	}
+ 
+ 	/* Fast path: single 32-bit BGRA layer uses existing multi-threaded drawLayer(). */
+ 	if (activeCount == 1u && singleIdx >= 0 && surfaces[singleIdx] != NULL &&
++	    surfaces[singleIdx]->kpixels != NULL &&
+ 	    surfaces[singleIdx]->info.bytesPerElement == 4 && surfaces[singleIdx]->info.planeCount == 0 &&
+ 	    surfaces[singleIdx]->info.pixelFormat != FOURCC('l', '1', '0', 'r')) {
+ 		MiniIOSurface * s = surfaces[singleIdx];
+@@ -912,7 +913,7 @@
+ 		}
+ 		drawLayer(s, src, dst);
+ 		*recordedOut = s;
+-		return;
++		return true;
+ 	}
+ 
+ 	/* Multi-layer or YUV overlay path: collect layers back-to-front (3 -> 0). */
+@@ -949,9 +950,13 @@
+ 		}
+ 		int32_t px0 = (int32_t) ((int64_t) dx * fPanelWidth / fWidth);
+ 		int32_t py0 = (int32_t) ((int64_t) dy * fPanelHeight / fHeight);
+-		int32_t px1 = (int32_t) ((int64_t) (dx + dw) * fPanelWidth / fWidth);
+-		int32_t py1 = (int32_t) ((int64_t) (dy + dh) * fPanelHeight / fHeight);
+-
++		int32_t px1 = (int32_t) (((int64_t) dx + dw) * fPanelWidth / fWidth);
++		int32_t py1 = (int32_t) (((int64_t) dy + dh) * fPanelHeight / fHeight);
++
++		if (px1 <= 0 || py1 <= 0 || px0 >= (int32_t)fPanelWidth || py0 >= (int32_t)fPanelHeight) {
++			--activeCount; /* fully clipped during a transition */
++			continue;
++		}
+ 		struct fb_comp_layer * L = &comp[ncomp];
+ 		if (fbValidateYuv420Surface(s, &L->yuv)) {
+ 			uint32_t d = __atomic_load_n(&s->drawn, __ATOMIC_ACQUIRE);
+@@ -1024,8 +1029,8 @@
+ 		}
+ 	}
+ 
+-	if (ncomp == 0 || fCompRow == NULL) {
+-		return;
++	if (ncomp == 0 || ncomp != activeCount || fCompRow == NULL) {
++		return false;
+ 	}
+ 	if (!fGraphics) {
+ 		fGraphics = true;
+@@ -1059,6 +1064,7 @@
+ 		}
+ 		IOLockUnlock(fHelperLock);
+ 	}
++	return true;
+ }
+ 
+ #endif /* !MINI_FB_YUV_HOST_TEST */

@@ -1,0 +1,72 @@
+--- a/hakios_cpu_idle.c
++++ b/hakios_cpu_idle.c
+@@ -195,12 +195,21 @@
+ hakios_resolve_pure(int hint, uint64_t idle, uint64_t prime, int pri,
+     int mode, bool dark, int *cursor)
+ {
+-	if (!hakios_should_override_idle_hint_pure_ex(hint, idle, prime, pri, mode, dark))
+-		return hint;
+-	if (prime & (1ULL << hint))
+-		return hakios_lsb_first64(idle & ~prime);
+-	const int chosen = hakios_lsb_next64(idle & prime, cursor ? *cursor : -1);
+-	if (cursor && chosen >= 0) *cursor = chosen;
++	if ((unsigned)hint >= 64u || !idle || !prime || !mode) return hint;
++	if ((prime >> (unsigned)hint) & 1u) {
++		/* On a lit display only low-priority and 80..85 housekeeping
++		 * tasks can displace an otherwise valid Prime hint. */
++		if (dark ? pri >= 97 : ((mode != 1 && mode != 2) ||
++		    (pri > 20 && (unsigned)pri - 80u >= 6u))) return hint;
++		uint64_t perf = idle & ~prime;
++		return perf ? __builtin_ctzll(perf) : hint;
++	}
++	if (dark || pri >= 80 ||
++	    !(mode == 2 ? pri >= 31 : mode == 1 && pri >= 37)) return hint;
++	uint64_t available = idle & prime;
++	if (!available) return hint;
++	int chosen = hakios_lsb_next64(available, cursor ? *cursor : -1);
++	if (cursor) *cursor = chosen;
+ 	return chosen;
+ }
+ 
+@@ -216,6 +225,10 @@
+ 	uint64_t to_prime;
+ 	uint64_t to_perf;
+ 	uint64_t hint_migr;
++	/* The combined path accounts for both a pick and an override.
++	 * Use one increment and fold it into both totals at sample time. */
++	uint64_t override_to_prime;
++	uint64_t override_to_perf;
+ } hakios_sched_stats[MAX_CPUS];
+ 
+ uint64_t hakios_prime_cpu_mask(void);
+@@ -277,7 +290,11 @@
+ 	for (unsigned cpu = 0; cpu < MAX_CPUS; cpu++) {
+ 		prime += os_atomic_load(&hakios_sched_stats[cpu].to_prime, relaxed);
+ 		perf += os_atomic_load(&hakios_sched_stats[cpu].to_perf, relaxed);
+-		migrations += os_atomic_load(&hakios_sched_stats[cpu].hint_migr, relaxed);
++		const uint64_t up = os_atomic_load(&hakios_sched_stats[cpu].override_to_prime, relaxed);
++		const uint64_t down = os_atomic_load(&hakios_sched_stats[cpu].override_to_perf, relaxed);
++		prime += up;
++		perf += down;
++		migrations += up + down + os_atomic_load(&hakios_sched_stats[cpu].hint_migr, relaxed);
+ 	}
+ 	if (to_prime != NULL) {
+ 		*to_prime = prime;
+@@ -329,13 +346,12 @@
+ 	bool dark = os_atomic_load(&hakios_sched_panel_dark, relaxed) != 0u;
+ 	uint64_t prime = hakios_prime_cpu_mask();
+ 	int chosen = hakios_resolve_pure(hint, idle, prime, pri, mode, dark, cursor);
+-	if (chosen >= 0 && chosen != hint) {
++	if (chosen != hint) {
+ 		unsigned cpu = current_processor()->cpu_id;
+-		os_atomic_inc(&hakios_sched_stats[cpu].hint_migr, relaxed);
+-		if ((prime >> chosen) & 1ULL)
+-			os_atomic_inc(&hakios_sched_stats[cpu].to_prime, relaxed);
++		if ((prime >> (unsigned)hint) & 1u)
++			os_atomic_inc(&hakios_sched_stats[cpu].override_to_perf, relaxed);
+ 		else
+-			os_atomic_inc(&hakios_sched_stats[cpu].to_perf, relaxed);
++			os_atomic_inc(&hakios_sched_stats[cpu].override_to_prime, relaxed);
+ 	}
+ 	return chosen;
+ }

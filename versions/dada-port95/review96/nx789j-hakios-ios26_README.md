@@ -1,0 +1,317 @@
+# NX789J iOS 26 (`hakios` / `arm64e`) 双系统移植
+
+> **[简体中文](README.md) | [English](README_EN.md)** · **[GitHub Releases 镜像下载](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases)**
+
+在 **努比亚红魔 10 Pro（`NX789J`，Snapdragon 8 Elite / SM8750，Adreno 830）** 上运行原生 **iOS 26.6.2（`23G90`，`iPhone18,1`，XNU `12377.121.6`）** 的源码、补丁与刷机工具链。采用 **Slot A（iOS 26）+ Slot B（原厂 Root Android 15 保底）** 双系统方案，不修改 Android 系统与数据分区。
+
+> **关于 AI 参与撰写与结果口径的说明**：本仓库的文档、更新记录与部分说明由 AI 协助撰写，部分表述可能偏乐观或仅对应特定测试条件（例如相机多帧/HDR 目前主要验证了暗室桌面高反差场景，户外逆光、极暗夜景与人像肤色仍可能与红魔原厂安卓相机存在明显差距）。文档内容仅供参考，请以真机实际体验为准。
+
+> **仓库范围与风险提示**：Git 仓库仅存放源码、补丁、脚本与文档；[Releases](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases) 仅提供启动镜像（`boot.img`、`vendor_boot.img`）与 CJK 字体包（`hkfont01.bin`），**不分发**由 Apple IPSW 生成的 `7.72 GiB` 系统卷（需使用自备原厂 IPSW 本地组装）。刷机存在变砖风险，操作前请完整备份 Slot A/B，并严格禁止写入 `LUN 5 (sdf)`。
+
+---
+
+## 一、版本与主分支进展（`main` & 最新 Release: `v76`）
+
+当前主分支（`main`）与最新正式预编译 Release 均为 **[`v76`](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases/tag/v76)**（`2026-12-13`）。近期主要更新如下：
+
+- **免 SEP iCloud / AuthKit / `cloudd` 全链路身份对齐（`fd5d0bb`–`9771b89`）**：补齐 GSA `GsService2` / 4-tuple 与 `23G90` Anisette daemon 方法、阻止同步 MID 轮转、修复 2FA `-8004` 推送与 `redwood_anisetted` Jetsam 内存上限、打通 `accountsd` `AAAbsintheSigner` NAC 桥并严格对齐 `*.icloud.com` 与 `cloudd` 下游 ADI/GSA 令牌，实现脱离虚拟机的 iCloud 存储空间、备忘录同步与独立 APNs 推送（详见 [docs/icloud_apns_guide.md](docs/icloud_apns_guide.md)）。
+- **HFS+ 原生 FPFS / iCloud 云盘与全量 MTP 文件浏览（`v74–v76`）**：
+  - 在 XNU HFS+ 内核补齐 23G90 FileProvider / `bird` 所需的 APFS `fsctl`（持久化 sync-root、dataless `decmpfs` 占位、dir-stats/purgeable）、`VOL_CAP_INT_CLONE` 能力声明与原子语义 `hfs_vnop_clonefile`（支持 `VREG`/`VLNK`/`VDIR` 克隆与 dataless 免物化克隆），`bird` 与 `fileproviderd` 在 HFSX `/private/var` 上完整激活 `Mobile Documents` 并稳态保持 `0.0% CPU`、零崩溃；
+  - `redwood_mtpd` 开放完整 `/private/var/mobile` USB MTP 根目录浏览，`inject_fp26` 覆盖 `com.apple.DocumentManager.Service` 改善“我的 iPhone”/文件选择器目录可见性。
+- **Adreno 830 GPU 提速、Iris 硬解与系统温控优化（`v64–v73`，`RedwoodMetal_gpu53` + `Turnip gpu32`）**：
+  - 持续迭代 `RedwoodMetal` / `Turnip` 并引入进程外着色器缓存预热（`redwood-metal-primer`），Geekbench 5 Metal Compute 从 `~14915` 提升至 **`~19905`**；Geekbench 7 GPU 实测 `9931`（同机原厂安卓 Vulkan 基线 `19221`：纯算力子项如 Path Tracer / Face Tracking / Fluid Simulation 已达原生 `77%–80%`，2D 图像/纹理滤波子项约 `32%–36%`，仍在持续优化）；
+  - 完善 Iris 硬件视频解码（`nx789j_iris*` + `iris_vt_decoder.c`）与 CPU/GPU 功耗温控策略，并关闭开机进入苹果 logo 前的提示音（`hakios_dada_audio.c`）。
+- **OpenGL ES 视频渲染、B 站播放稳定性与一键试跑刷机（Wave 54–63）**：启用硬件 IO-Coherency、修复锁屏动态壁纸 VSync、补齐 OpenGL ES `GL_TRIANGLE_FAN`/`GL_LINE_LOOP` 降阶与 `audiomxd` 默认注入（解决 B 站视频黑屏与退出卡死/闪退），新增 [scripts/host/flash_trial.py](scripts/host/flash_trial.py) 自动完成 iOS/Android 识别与 Slot A 单次试跑刷入。
+- **前期基线（Wave 41–53，`v58-wave53`）**：
+  - 内核按页透明 FairPlay 解密（`/dev/hakios_fp` + `/var/jb` VFS 隔离），原版 App Store 应用（含微信登录与短信切后台验证）保留原厂密文与签名正常运行；
+  - `RedwoodMetal` 原生 OpenGL ES 3.0 与统一 EL3 TrustZone SCM 锁；
+  - CPU 启用 `FEAT_SSBS2` / ARMv8 Crypto / 64-bit `FEAT_CCIDX` / 16-bit ASID / Range TLBI 与分域温控，主动风扇 `profile=2` 实测 Geekbench 5 **单核 2071 / 多核 7375**（7 核在线）；
+  - WCN7860 Wi-Fi 7 默认 PCIe L1+L1.1 与固件 RDDM 异常秒切 5G；HFS+ 原子 `VFS_RENAME_SWAP` 与前摄（OV16A1Q）暗光/方向修正。
+
+---
+
+## 二、硬件与功能状态
+
+| 模块 | 状态 | 说明 |
+| :--- | :---: | :--- |
+| 显示与触控 | 正常 | 1216×2688 @ 120 Hz 单层零拷贝直扫，支持真 0-nit 息屏，GT9916 240 Hz 触控 |
+| GPU（Adreno 830） | 正常 | 最高 1100 MHz，`RedwoodMetal_gpu53`（Metal + OpenGL ES 3.0，GB5 Metal 最高 `~19905`、GB7 GPU `9931`）+ `Turnip gpu32` |
+| 硬件视频编解码 | 正常 | Iris VPU v3.5 系统级 `libredwood-vt.dylib`，支持 H.264/HEVC 4K 及 10-bit P010/HLG |
+| CPU 与温控风扇 | 正常 | Oryon 3 档策略（`hw.nx789j_cpu_profile`），Geekbench 5 实测 2071 / 7375，支持主动风扇温控 |
+| 5G/LTE 基带与通话 | 正常 | 5G/LTE 数据、VoLTE 通话、短信、独立听筒与 `AMIC3` 主麦，`LUN 5` 永久只读 |
+| Wi-Fi 7 与蓝牙 5.4 | 正常 | WCN7860 80 MHz 2SS（L1.1 省电 + 固件异常自动切 5G），QCC2072 蓝牙与蓝牙音频 |
+| 存储与持久化 | 正常 | 只读 APFS 系统卷（7.72 GiB）+ 可写 HFSX+Journal `/private/var`（5.5 GiB，支持 FPFS `fsctl` 与原子 `clonefile`）+ 完整 `/private/var/mobile` USB MTP + CJK 字体包 |
+| 相机（四摄） | 可用（持续调优） | 主摄 / 超广角 / 2x ISZ / 前置 UDC 接入原厂多帧与 HDR 库；暗室场景较接近原厂，户外逆光/夜景及 `pLTMStats` 仍在完善 |
+| 传感器、GNSS 与 NFC | 正常 | ADSP 传感器、L1+L5 GNSS、ST21NFC、AW86927 线性马达与物理静音滑块 |
+| Apple ID、App Store 与 iCloud | 正常（非 ADP） | 本地 `redwood_anisetted` + GSA/`*.icloud.com`/`cloudd` 全链路身份对齐 + HFSX FPFS（`bird`/`fileproviderd`）+ 内核透明 FairPlay 解密；支持脱离虚拟机的 iCloud 存储空间、备忘录/云盘基础能力与独立 APNs 推送 |
+| 越狱与 USB 调试 | 正常 | `/var/jb` 无根越狱（Procursus / Sileo / OpenSSH），Dual-CDC 串口 + `hotd` 高速 USB 通道与 SSH 隧道 |
+| 受限项 | 受限 | 不支持 Face ID / Touch ID、iCloud 高级数据保护（缺 SEP）、Apple Intelligence（无 ANE）、肩键与 RGB 灯效 |
+
+---
+
+## 三、仓库结构与上游基线
+
+本仓库包含全部构建、内核补丁、UEFI 驱动提取与刷机脚本；外部只需按需搭配 Recovery 仓库和开源上游源码：
+
+| 仓库 | 用途 |
+| :--- | :--- |
+| **[GIT-LINCC/nx789j-hakios-ios26](https://github.com/GIT-LINCC/nx789j-hakios-ios26)**（本仓） | iOS 26.6.2 移植源码、UEFI Loader（14 GiB 硬件写锁）、UEFI 驱动提取脚本、XNU `12377` 补丁与驱动、`usbcdc/`、GPU2 补丁、刷机工具及 Release 启动/字体镜像 |
+| **[GIT-LINCC/skyward-nx789j](https://github.com/GIT-LINCC/skyward-nx789j)**（Recovery） | 适配红魔 10 Pro（`NX789J`）的 Rust Android Recovery，用于划分 `32 GiB unixnu` 分区或救砖 |
+| 上游开源基线 | [UniXNU/uefi-sheng](https://github.com/UniXNU/uefi-sheng)（`66421cb`）、[apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu)（`12377.121.6`）、[apple-oss-distributions/hfs](https://github.com/apple-oss-distributions/hfs)（`715.120.4`）、[UniXNU/AdrenoMetal](https://github.com/UniXNU/AdrenoMetal)（`a4f768f6`）、[UniXNU/metal2vulkan](https://github.com/UniXNU/metal2vulkan)（`87a869f7`）、[Mesa Turnip](https://gitlab.freedesktop.org/mesa/mesa)（`85fda3b`）、[superboyyy/hakios-arm64e-dada](https://github.com/superboyyy/hakios-arm64e-dada)、[iola1999/hackios-xnu-kernel](https://github.com/iola1999/hackios-xnu-kernel) |
+
+> 注：本仓不分发厂商闭源 UEFI 驱动；直接用 Release 启动镜像无需重编 UEFI。若从源码编译 UEFI，请用 [scripts/uefi/extract-uefi-drivers.py](scripts/uefi/extract-uefi-drivers.py) 从本机原厂 `uefi` 固件提取所需 `.efi` 文件（清单见 [patches/uefi-nx789j/excluded-binaries.txt](patches/uefi-nx789j/excluded-binaries.txt)）。
+
+---
+
+## 四、`unixnu` (`sda13`, `32 GiB`) 分区与四层硬件写锁布局
+
+所有 iOS 26 数据隔离在 `LUN 0 /dev/block/sda13`（`unixnu`，精确容量 `32.0 GiB` = `34,359,738,368 B`，标准起始绝对 4K LBA `115,482,368`）内，不触碰 Android `userdata`、Slot B 或 `LUN 5 (sdf)`：
+
+| `unixnu` 区间 | 相对 4K LBA | LUN 0 绝对 4K LBA | 硬件权限 | 用途 |
+| :--- | :--- | :--- | :--- | :--- |
+| `[0, 13.80 GiB)`（当前 `7.720 GiB`） | `[0, 3,617,587)` | `[115,482,368, 119,099,955)` | **四层硬件只读** | 原厂 iOS 26.6.2 系统卷 `system-full-t119.apfs` |
+| `[13.80 GiB, 14.00 GiB)` | `[3,617,587, 3,670,016)` | `[119,099,955, 119,152,384)` | **四层硬件只读** | 前置保护带（余量 `6.280 GiB`） |
+| **`[14.00 GiB, 19.50 GiB)`（`5.50 GiB`）** | **`[3,670,016, 5,111,808)`** | **`[119,152,384, 120,594,176)`** | **唯一可写窗口** | 原生 HFSX+Journal `/private/var`（`/dev/ufs_var`） |
+| `[19.50 GiB, 20.00 GiB)` | `[5,111,808, 5,242,880)` | `[120,594,176, 120,725,248)` | **四层硬件只读** | 后置保护带（`512 MiB`） |
+| `[20.00 GiB, 20.073 GiB)` | `[5,242,880, ...)` | `[120,725,248, ...)` | **四层硬件只读** | `HKFONT01` CJK 字体包 |
+
+> **四层写保护**：① UEFI `loader/loader.c` 拦截 `WRITE(10)` 绝对 LBA；② XNU `redwood_ufs.c` 拒收 `< 14 GiB` 写窗，`/dev/ufs_unixnu` 只读返回 `EROFS`；③ XNU `redwood_ufshc.{h,c}` 门铃前校验 UCD，仅放行 LUN 0 `[119152384, 120594176)`；④ XNU `apfs_vfsops.c` 挂载只读不赋 `dev.write`。
+
+---
+
+## 五、红魔 10 Pro (`NX789J`) 部署与刷机教程
+
+本节所有刷机命令均为**单行跨平台命令**（Windows PowerShell / CMD、macOS 与 Linux 通用，**无任何本机盘符硬编码**），脚本自动探测唯一连接的 ADB 设备（多设备时附加 `--serial <设备序列号>` 或设置环境变量 `ADB_SERIAL`）。
+
+> **开始前请知悉分工**：
+> - **[GitHub 正式版 Release (`v76`)](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases/tag/v76)** 为最新预编译启动/字体镜像（含 `boot.img`、`vendor_boot.img` 与 `hkfont01.bin`），免去从头编译 UEFI、XNU、GPU2、相机与基带栈的过程；历史版本可见 [`v58-wave53`](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases/tag/v58-wave53) / [`v58-wave40`](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases/tag/v58-wave40) / [`v58-wave34`](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases/tag/v58-wave34) / [`v24-all-r5-beta`](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases/tag/v24-all-r5-beta)；
+> - **`7.72 GiB` 的 APFS 系统卷 `system-full-t119.apfs` 不随 Release 分发**，需使用合法自备的 **`iPhone18,1_26.6.2_23G90_Restore.ipsw`** 在 Linux / WSL2 中按第六节组装生成（并放入 `./release/`），再通过本节脚本安全刷入。
+> - **老用户增量升级（从 `v58-wave53` / `v58-wave40` / `v58-wave34` / `v24-all-r5-beta` / `trial-120` / `trial-121`）**：`boot.img`、`hkfont01.bin` 和 `system-full-t119.apfs` 均未变化，只需下载解压 `v76-boot-images.zip` 后直接运行第 5 步即可（保留全部 `/private/var` 数据、iCloud/APNs 凭证与越狱环境）。
+
+### 第 0 步：准备软硬件环境
+
+1. **手机端（nubia RedMagic 10 Pro / `NX789J`）**：
+   - 已解锁 Bootloader，当前运行在 **Android 15（Slot B `_b`）** 且具备可用 Root（`adb shell su -c id` 返回 `uid=0(root)`）；
+   - 开启 USB 调试并授权当前电脑；保持电量 `≥ 40%`，使用稳定高速数据线直连主板 USB 口。
+2. **电脑端（Windows / macOS / Linux）**：
+   - 安装 Python `3.10+`、Android Platform-Tools（`adb` / `fastboot`），拉取本仓库并安装依赖：
+     ```bash
+     git clone https://github.com/GIT-LINCC/nx789j-hakios-ios26.git
+     cd nx789j-hakios-ios26
+     pip install pyserial Pillow
+     ```
+
+---
+
+### 第 1 步：下载 Release 启动/字体镜像，并准备 `system-full-t119.apfs`
+
+前往 **[Releases (`v76`)](https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases/tag/v76)**，下载以下全部文件到仓库根目录的 `./release/` 目录：
+
+| Release 文件名 | 大小 | 用途 |
+| :--- | :---: | :--- |
+| `v76-boot-images.zip` | `51.40 MiB` | 内含 `boot.img`（UEFI，`8cef9672...`）、`vendor_boot.img`（`v76` 启动镜像，`22df2c5f...`）及 `payload.json` / `manifest.json` / `vendor_boot.json` |
+| `hkfont01.bin` + `hkfont01.bin.sha256` | `73.00 MiB` | `HKFONT01` CJK 中日韩字体包（写入 `unixnu @ 20 GiB`，与旧版一致，升级无需重刷） |
+| `SHA256SUMS.txt` | `< 1 KiB` | 上述全部 Release 文件的 SHA-256 校验清单 |
+
+使用 GitHub CLI 拉取并解压启动镜像到 `./release/v76/`（或浏览器手动下载并解压）：
+
+```bash
+mkdir release
+gh release download v76 -R GIT-LINCC/nx789j-hakios-ios26 -D ./release
+python -m zipfile -e ./release/v76-boot-images.zip ./release/v76
+```
+
+随后按第六节在 Linux / WSL2 中基于 **`iPhone18,1_26.6.2_23G90_Restore.ipsw`** 构建出 `system-full-t119.apfs` 与 `system-full-t119.apfs.sha256`，一并放入 `./release/` 目录。
+
+---
+
+### 第 2 步：黄金备份原厂 Slot A & Slot B（严禁跳过）
+
+确保手机处于 **Android `_b`**，运行跨平台二进制安全备份脚本（**不要**在 Windows PowerShell 中用 `>` 重定向 `adb exec-out`，以免 UTF-16 编码损坏镜像）：
+
+```bash
+adb devices
+adb shell "getprop ro.product.model; getprop ro.boot.slot_suffix; su -c id"
+python scripts/host/backup_stock_slots.py --out ./work/backup
+```
+
+成功后会在 `./work/backup/` 生成 4 个原厂 `.img` 及 `sha256sums.json`，后续全部刷机脚本都会以这份备份作为 **Slot B 不可篡改黄金基线**。
+
+> **物理安全红线**：
+> - 绝不对 **`LUN 5`（`/dev/block/sdf`：`modemst1`/`modemst2`/`fsg`/`fsc`/`ztecfg`）** 执行任何写入操作，防止损坏 IMEI 与基带射频校准；
+> - 绝不修改 **`boot_b` / `vendor_boot_b`**，确保任何异常都能通过 Slot B 秒回原厂 Android。
+
+---
+
+### 第 3 步：创建 `32 GiB` `unixnu` (`sda13`) 分区
+
+iOS 26 系统卷、HFSX 数据卷与字体包全部安放在 LUN 0 上独立的 `32.0 GiB`（`34,359,738,368 B`，4096 B 对齐）分区 **`unixnu`**（`/dev/block/sda13`）。
+
+可借助配套公开的 **[skyward-nx789j](https://github.com/GIT-LINCC/skyward-nx789j)** Recovery 或 `sgdisk` 从 `userdata` 尾部无损划出 `32 GiB` 并命名为 `unixnu`，随后在 Android `_b` 中校验节点与精确字节数：
+
+```bash
+adb shell "su -c 'readlink -f /dev/block/by-name/unixnu; blockdev --getsize64 /dev/block/by-name/unixnu'"
+# 期望输出：
+# /dev/block/sda13
+# 34359738368
+```
+
+> **LBA 核对提醒**：预编译启动镜像中的四层硬件写锁针对标准 `unixnu` 起始绝对 4K LBA **`115,482,368`** 编译。请先运行 `adb shell "su -c 'sgdisk --info=13 /dev/block/sda'"` 核对你的 `unixnu` 起始 LBA：
+> - 若起始 4K LBA 为 `115,482,368`，可直接使用本 Release 预编译启动镜像；
+> - 若因地区固件或扩容方案不同导致起始 LBA 不一致，请按第六节将 `loader/loader.c` 与 `patches/xnu-12377/added/bsd/dev/redwood_ufshc.h` 中的 `ABS_WRITE_FIRST`/`ABS_WRITE_END` 改为 `起始4K_LBA + 3670016` / `+ 5111808` 后重编 `loader` 与 XNU 内核。
+
+---
+
+### 第 4 步：安全刷入 CJK 字体包 (`HKFONT01`) 与系统镜像 (`system-full-t119.apfs`)
+
+保持手机处于 **Android `_b`**，依次执行（内置写入前校验、分块 SHA-256 校验、写入后全量回读及 Slot B 完整性保护）：
+
+```bash
+# 1. 刷入 73 MiB CJK 字体包到 unixnu @ 20 GiB（仅首次安装需要，之后永久硬件只读）
+python scripts/host/flash_hkfont01.py --image ./release/hkfont01.bin --dry-run
+python scripts/host/flash_hkfont01.py --image ./release/hkfont01.bin --backup-dir ./work/backup
+# 成功标志：HKFONT01_FLASH_VERIFIED_OK ... hfs14G=INTACT slot_b=INTACT
+
+# 2. 离线校验本地构建好的 7.720 GiB 系统镜像（验证 APFS NXSB、体积 < 13.80 GiB 与全量 SHA-256）
+#    （如镜像按 *.part01..NN 拆分存放，也可将 --image 替换为 --parts-dir ./release 直接流式刷入）
+python scripts/host/flash_system_full_t119.py --image ./release/system-full-t119.apfs --dry-run
+
+# 3. 安全分块（512 MiB/块）刷入 unixnu[0..7.720 GiB)
+#    - 首次全新安装（[14 GiB] 尚未格式化 HFSX）：附加 --allow-blank-hfs
+#    - 已有数据升级重刷（强制保护现有 [14 GiB] HFSX 用户数据零触碰）：省略 --allow-blank-hfs
+python scripts/host/flash_system_full_t119.py --image ./release/system-full-t119.apfs --backup-dir ./work/backup --allow-blank-hfs
+# 成功标志：SYSTEM_FULL_T119_FLASH_VERIFIED_OK ... hfs14G=INTACT hkfont01=INTACT slot_b=INTACT
+```
+
+---
+
+### 第 5 步：刷入 Slot A 启动镜像并单次试启进入 iOS 26
+
+```bash
+python scripts/host/run_stage1_trial.py --trial-dir ./release/v76 --backup-dir ./work/backup --run-dir ./work/run-v76
+```
+> 若之前在 Slot A 刷过其他测试版 `vendor_boot_a`，可追加 `--allow-any-prior-a`（仍会严格校验 Slot B 原厂黄金基线）。
+
+脚本会自动完成以下安全流程并重启进入 iOS 26：
+1. 核验 `boot_b` / `vendor_boot_b` 与 `./work/backup/` 黄金备份 100% 一致；
+2. 核验当前 `boot_a` / `vendor_boot_a` 为已知基线或 `./work/backup/` 中的原厂镜像，写入新镜像并执行 96 MiB 全量回读比对（若已相同则自动跳过写入）；
+3. 校验全部 6 个 LUN 的 GPT CRC，将 `boot_a` 设为单次试启（`retries=1`，确保任意启动失败都能自动回退至完好无损的 **Android `_b`**）并重启进入 iOS 26。
+
+**首次冷启说明**：
+- 首次启动约 `35–45 秒` 亮屏进入 iOS 26 桌面；系统检测到 `[14, 19.5 GiB)` 为空时会自动将其格式化为 `5.5 GiB` 原生 **HFSX+Journal** 并挂载 `/private/var`，此后每次冷启直接挂载持久数据卷（Wi-Fi、蓝牙配对、照片、Sileo 与越狱插件均会保留）。
+
+---
+
+### 第 6 步：日常双系统切换、USB 高速调试与无损恢复
+
+1. **Dual-CDC 高速 USB 通道（`22 MiB/s`，自动识别端口）**：
+   iOS 26 启动后连接电脑会枚举两个 USB CDC 串口（控制台串口 + `hotd` 高速通道）。`hot.py` 会按 `VID_1209&PID_316E&MI_02` 自动定位高速通道端口（也可手动传入 `--port <PORT>`）：
+   ```bash
+   python scripts/host/hot.py ping
+   python scripts/host/hot.py sysctl hw.nx789j_wifi_stats
+   python scripts/host/hot.py sysctl hw.nx789j_cpu_stats
+
+   # 免 Wi-Fi 经 USB 22 MiB/s 建立本地 SSH 隧道（映射手机 OpenSSH :22 -> 本机 127.0.0.1:2222）
+   python scripts/host/hot.py tunnel 2222 127.0.0.1:22
+   ```
+2. **双系统切换**：
+   - **默认无损方式（不修改 `boot_b`）**：
+     - **iOS 26 → Android `_b`**：经控制台串口发送 `SXNU1 REBOOT` 平滑落盘卸载 HFSX 日志并回落 Slot B，或在 iOS 关机/长按重启后由单次试启机制自动回到 Android `_b`。
+     - **Android `_b` → iOS 26**：再次运行第 5 步的 `run_stage1_trial.py`（镜像一致会自动跳过写入，仅重新武装单次 Slot A 引导）。
+   - **（可选）脱机开机双系统引导菜单（120 Hz 触控，基于自备 `boot_b.img` 本地构建）**：
+     如果你希望开机脱离电脑直接选择 **Android 15 / iOS 26.6.2 / Power Off / Other Modes（Recovery / Fastboot / EDL 9008 / Reboot）**，可使用仓库内置的 [`dualboot/`](dualboot/) 可选模块，直接基于**你自己备份的 `./work/backup/boot_b.img`**（原厂或已 Root 均可，自动保留 `ramdisk` 与 `AVB0`/`AVBf`）本地编译打包并先在 Slot A 单次试跑后再决定是否固化到 `boot_b`。详细构建、试跑与回滚/EDL 救砖教程见 **[docs/dualboot.md](docs/dualboot.md)**。
+3. **故障排查与无损回退**：
+   - **开机失败 / 卡死**：强制长按电源键重启即会自动回退至原厂 **Android `_b`**。
+   - **一键恢复原厂 Slot A**（在 Android `_b` 中执行）：
+     ```bash
+     python scripts/host/run_stage1_trial.py --trial-dir ./release/v76 --backup-dir ./work/backup --run-dir ./work/restore --collect-only --restore-a
+     ```
+   - **越狱插件引发桌面循环崩溃（Safe Mode）**：执行 `python scripts/host/hot.py run /var/jb/bin/sh -c "touch /var/jb/.tweaks_disabled"` 后 `python scripts/host/hot.py respring`，即可禁用全部第三方插件进入安全模式并在 Sileo 中卸载问题插件。
+
+---
+
+## 六、系统镜像组装与从源码完整构建指南（Linux / WSL2）
+
+请在 **Linux / WSL2（Ubuntu 24.04，内存 `≥ 16 GB`，可用磁盘 `≥ 60 GB`）** 环境中准备源码树与工具链：
+
+1. **准备交叉编译环境与配套源码树**：
+   ```bash
+   export REPO="$PWD"                 # 本仓库克隆目录
+   export WORKDIR="$HOME/hakios-work" # 独立编译工作区（任意空目录）
+   mkdir -p "$WORKDIR"
+
+   # 准备工具链：clang-24 (/opt/unixnu-linux Apple CLT 兼容层)、clang-18 + lld-link (UEFI)、
+   # rustc nightly + cargo (arm64e-apple-ios-pauth，目标配置见 patches/gpu2/arm64e-apple-ios-pauth.json)、meson/ninja
+   # 拉取上游开源基线源码树至 $WORKDIR：
+   # - https://github.com/UniXNU/uefi-sheng @ 66421cb        (UEFI 基线 + patches/uefi-nx789j/)
+   # - https://github.com/apple-oss-distributions/xnu @ 12377.121.6 (+ apple-oss-distributions/hfs @ 715.120.4)
+   # - https://github.com/UniXNU/AdrenoMetal @ a4f768f6 + UniXNU/metal2vulkan @ 87a869f7 + Mesa Turnip @ 85fda3b
+   # - https://github.com/superboyyy/hakios-arm64e-dada      (SM8750 同源底座，含 mkapfs.py / apfs-tool / unzbm.c / xnu-clang / codesign / userland)
+   # - https://github.com/linux-apfs/apfsprogs               (apfsck 镜像校验工具)
+   # - https://github.com/UniXNU/UniXNU                      (vendor_boot 打包模块，按需设 UNIXNU_SCRIPTS=/path/to/UniXNU/scripts)
+   # - https://github.com/apple-auth/apple-auth @ v0.1.3 + https://github.com/Mbed-TLS/mbedtls @ v3.6.2 (仅从源码重编 redwood_anisetted 时需要)
+   # - AEA 解密工具（如 https://github.com/blacktop/ipsw `ipsw extract --dmg fs` 或自备 `aea_decrypt`）
+   # - 合法自备的 iPhone 17 Pro (iPhone18,1) iOS 26.6.2 (23G90) IPSW (iPhone18,1_26.6.2_23G90_Restore.ipsw) 与 iPhoneOS SDK
+   ```
+2. **仅构建 `system-full-t119.apfs`（配合 Release 启动镜像使用）**：
+   - 将 `scripts/userland/build_jb_t114.py` 与 `scripts/userland/build_system_full_t119.py` 头部的路径常量（`BASE` / `IPSW` / `OUT_DIR`）指向你的 `$WORKDIR` 与 `iPhone18,1_26.6.2_23G90_Restore.ipsw`，然后依次运行：
+     ```bash
+     python3 scripts/userland/build_jb_t114.py
+     python3 scripts/userland/build_system_full_t119.py --local --workers 6
+     ```
+   - 构建完成后会产出经 `apfsck -cw` 与 `apfs-tool` 全量回读验真的 `system-full-t119.apfs` 及 `.sha256`，复制到 `./release/` 即可按第五节刷入。
+3. **（可选）从源码全量重编 UEFI / XNU / GPU2 / `vendor_boot.img`**：
+   - **UEFI 与 Loader（14 GiB 写锁）**：应用 `patches/uefi-nx789j/` + 使用内置 `scripts/uefi/extract-uefi-drivers.py` 提取你设备原厂 `.efi` 驱动，调整脚本路径后调用 `scripts/uefi/build_uefi_nx789j.sh` 与 `scripts/uefi/build_loader_nx789j.sh`。
+   - **USB Dual-CDC + Wi-Fi (`ath12k`) + XNU `12377.121.6`**：运行 `scripts/kernel/build_usbcdc_12377.py` 与 `scripts/kernel/build_ath12k_nx789j.sh` 生成静态库，再运行 `scripts/kernel/build_kernel_perf1.sh` 合入 `patches/xnu-12377/`、运行宿主机 ASan/UBSan 回归并编译 `mach.development.bcm2837`。
+   - **Adreno 830 GPU2**：参考 `scripts/gpu2/build_turnip_ios.sh`、`patches/gpu2/arm64e-apple-ios-pauth.json` 与 `patches/gpu2/` 补丁编译 Turnip 与 `RedwoodMetal`。
+   - **打包 `vendor_boot.img`**：运行 `scripts/pack/pack_t155_full_platform.py` 生成 `vendor_boot.img`，并通过 `run_stage1_trial.py` 单次试启验证。
+4. **（可选）基于自备系统 `boot_b.img` 构建开机图形化双系统引导镜像**：
+   - 无需分发或替换原厂 Android 内核；直接传入你在第 2 步备份好的 `./work/backup/boot_b.img`（兼容原厂及 Magisk/KernelSU）即可动态适配你的内核 `image_size` 与 AVB 结构：
+     ```bash
+     python3 dualboot/scripts/build_dualboot_boot_img.py \
+       --stock-boot ./work/backup/boot_b.img \
+       --uefi-dir "$WORKDIR/uefi-nx789j" \
+       --mu-dir "$WORKDIR/mu_basecore-8f10084c" \
+       --save-fd ./out/SILICIUM_UEFI_DUALBOOT.fd \
+       --out ./out/dualboot_boot.img
+     ```
+   - 后续更新系统或重新 Root 后，传入 `--uefi-fd ./out/SILICIUM_UEFI_DUALBOOT.fd` 即可快速重打包；完整步骤见 [docs/dualboot.md](docs/dualboot.md)。
+
+---
+
+## 七、目录索引与专题文档
+
+| 路径 | 说明 |
+| :--- | :--- |
+| [docs/fairplay_appstore_guide.md](docs/fairplay_appstore_guide.md) & [scripts/fairplay/](scripts/fairplay/README.md) | 原生 Apple ID / App Store 解密指南与个人 `credential.bin` 提取脚本 |
+| [docs/icloud_apns_guide.md](docs/icloud_apns_guide.md) & [scripts/apns/](scripts/apns/README.md) | 免 SEP iCloud 同步与独立 APNs 推送配置指南及 `apns_identity.p12` 签发脚本 |
+| [docs/dualboot.md](docs/dualboot.md) & `dualboot/` | 可选 120 Hz 触控双系统引导菜单构建、试跑与救砖文档 |
+| [docs/issue_tracker.md](docs/issue_tracker.md) | 历史研发记录与问题跟踪台账 |
+| `docs/{system_full_t119,hfs_s2_t117,jailbreak_t114,gpu_g1_t117,gpu_g2_t120,scanout_sync_t121,btaudio_t118}.md` | 系统卷、HFSX、越狱、GPU、扫描同步与蓝牙音频专题说明 |
+| `loader/` & `patches/uefi-nx789j/` | NX789J UEFI Loader 与 UEFI 补丁 |
+| `patches/xnu-12377/` & `usbcdc/` | XNU `12377.121.6` 补丁、新增驱动与 Dual-CDC USB 栈 |
+| `patches/gpu2/` | `AdrenoMetal`、`metal2vulkan`、`Mesa Turnip` 补丁与插件源码 |
+| `userland/` | `init`、`hotd`、`cam3ad`、`redwood_anisetted`、`redwood_fpdec`、`inject_store26`、`inject_fp26` 等用户态组件 |
+| `scripts/host/` | 跨平台备份与刷机脚本（`backup_stock_slots.py`、`flash_hkfont01.py`、`flash_system_full_t119.py`、`run_stage1_trial.py`、`flash_trial.py`、`hot.py`） |
+
+---
+
+## 八、开源协议
+
+- 本仓原创代码、补丁、脚本与文档采用 **[Mozilla Public License 2.0 (MPL-2.0)](LICENSE)**。
+- 上游与第三方衍生部分保留各自原协议：
+  - `patches/xnu-12377/` 中源自 Apple XNU / HFS 的代码：**`APSL-2.0`**；
+  - `patches/uefi-nx789j/`、`loader/` 等 UniXNU / EDK2 衍生代码：**`BSD-2-Clause-Patent`**（`dualboot/` 字体原语为 **`BSD-2-Clause`**）；
+  - `usbcdc/`、`libdeflate/` 及标注 `SPDX-License-Identifier: MIT` 的文件：**`MIT`**；
+  - `patches/gpu2/` 对应图形栈补丁遵循各自上游仓库协议。
+
+---
+
+## 九、致谢
+
+感谢以下开源项目与社区贡献者：
+- [UniXNU](https://github.com/UniXNU/UniXNU) / [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) / [AdrenoMetal](https://github.com/UniXNU/AdrenoMetal) / [metal2vulkan](https://github.com/UniXNU/metal2vulkan)
+- [superboyyy/hakios-arm64e-dada](https://github.com/superboyyy/hakios-arm64e-dada) 与 [iola1999/hackios-xnu-kernel](https://github.com/iola1999/hackios-xnu-kernel) / [hackios-xnu-userland](https://github.com/iola1999/hackios-xnu-userland)
+- [IO-ZetZor/Visor-BootManager](https://github.com/IO-ZetZor/Visor-BootManager)（双系统菜单字体原语）
+- [DrWhax/unfairplay](https://github.com/DrWhax/unfairplay)（FairPlay 个人凭证离线恢复参考）
+- `Mesa Turnip (Freedreno Gen8)`、`apple-oss-distributions/hfs`、`Procursus`、`ElleKit`、`Sileo`

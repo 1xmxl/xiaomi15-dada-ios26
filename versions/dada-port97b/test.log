@@ -1,0 +1,15 @@
+PASS 72 SPI cases, same sampled levels, bytes and edge/wait counts, 32 -> 1 MOSI writes per read header
+PASS 20000 RPMh flag/bandwidth updates plus dark/restore and rollback
+PASS 2048 DPM reply combinations, duplicate, short, ERROR and NO_EFFECT
+PASS 72 SPI cases, same sampled levels, bytes and edge/wait counts, 32 -> 1 MOSI writes per read header
+PASS 20000 RPMh flag/bandwidth updates plus dark/restore and rollback
+PASS 2048 DPM reply combinations, duplicate, short, ERROR and NO_EFFECT
+PASS Xiaomi MCA raw 40/41, partial failure, thermal L1 and L3
+PASS mock persistent LPM -> online -> slot 1, DPM wait, restricted and PIN stops, no retry
+PASS interaction, busy, wake, touch, DMS, UIM, 50000 synthetic records, QRTR
+PASS Xiaomi MCA raw 40/41, partial failure, thermal L1 and L3
+PASS mock persistent LPM -> online -> slot 1, DPM wait, restricted and PIN stops, no retry
+PASS interaction, busy, wake, touch, DMS, UIM, 50000 synthetic records, QRTR
+PASS SCMI 64 level inverse, bad replies, TSENS 200ms, 1000000 steps
+PASS SCMI 64 level inverse, bad replies, TSENS 200ms, 1000000 steps
+PASS scratch reuse and zeroing: old 12288 mismatches, new 0 in 16384 scenarios each. Valid updates and repeat imports preserved.

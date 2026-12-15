@@ -1,0 +1,4 @@
+PASS V97h no activation, V97i one-shot acknowledgment distinct from registration
+PASS V97g reset, traffic without registration and synthetic V97i policy
+PASS V97f early control, V97i core allocation and routing distinct from physical traffic and registration
+PASS V97d negative control, synthetic positive, 13 missing fields, phase mismatch, control before readiness, no QMUX, no inferred data session

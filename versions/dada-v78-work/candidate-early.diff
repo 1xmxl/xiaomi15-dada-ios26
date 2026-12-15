@@ -1,0 +1,13 @@
+--- a/ir3_sched.c
++++ b/ir3_sched.c
+@@ -741,6 +741,10 @@
+       return chosen;
+    }
+ 
++   /* Try the second pass for a freeing instruction before growing
++    * a large independent set of memory operations. */
++   if (defer && ctx->remaining_tex >= 32)
++      return NULL;
+    return choose_instr_inc(ctx, notes, defer, true);
+ }
+ 

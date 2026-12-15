@@ -1,0 +1,163 @@
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -250,6 +250,24 @@
+ 	return (dpu(CTL(sc.ctl) + CTL_FLUSH) & sc.flush) == 0;
+ }
+ 
++/* A timeout never releases the previous scanout buffer for reuse. */
++static bool
++await_scanout_flush(uint32_t limit_us)
++{
++	if (!sc.pending) {
++		return true;
++	}
++	if (!flush_taken(limit_us)) {
++		sc.waits_long++;
++		if (sc.waits_long <= 4 || sc.waits_long % 64 == 0) {
++			say("waiting for a scanout flip timed out (%llu); buffers still held\n", sc.waits_long);
++		}
++		return false;
++	}
++	sc.pending = false;
++	return true;
++}
++
+ static void
+ kick(void)
+ {
+@@ -374,23 +392,17 @@
+ uint8_t *
+ hakios_dada_scanout_buffer(uint32_t bytes)
+ {
+-	if (!sc.ready || bytes > sc.buffer_bytes) {
++	if (!sc.ready || bytes > sc.buffer_bytes || !await_scanout_flush(40000)) {
+ 		return NULL;
+ 	}
+-	/* the buffer given is the one the flip before last left: the last flip must be taken before it is written again */
+-	if (sc.pending) {
+-		if (!flush_taken(40000)) {
+-			sc.waits_long++;
+-		}
+-		sc.pending = false;
+-	}
++	/* Only the buffer retired by a completed flip may be written again. */
+ 	return sc.buffer[sc.shown == 0 ? 1 : 0];
+ }
+ 
+ /*
+  * Show the W x H picture (rows of STRIDE bytes) just copied into the buffer hakios_dada_scanout_buffer gave: each
+  * pipe keeps its place on the panel and reads the same columns of the picture, which is centred on the panel unscaled.
+- * Returns once the frame is taken (the buffer before is no longer read); false if it was not within 40 ms.
++ * Returns true after programming the flip. In async mode the next copy waits for the latch.
+  */
+ static TUNABLE(uint32_t, scan_async, "dadascan_async", 1);
+ bool hakios_dada_scanout_show(uint32_t stride, uint32_t w, uint32_t h);
+@@ -402,7 +414,7 @@
+ 	uint32_t dy = h < sc.panel_h ? (sc.panel_h - h) / 2 : 0;
+ 	int next = sc.shown == 0 ? 1 : 0;
+ 
+-	if (!sc.ready || cx < 0 || !flush_taken(20000)) {
++	if (!sc.ready || cx < 0 || !await_scanout_flush(20000)) {
+ 		return false;
+ 	}
+ 	__builtin_arm_dsb(0xf);         /* (the copy's writes out of the write buffers before the display reads them) */
+@@ -436,10 +448,9 @@
+ 	 * again (hakios_dada_scanout_buffer). Waiting here for the next refresh to take it cost some 4 ms of every frame, on the
+ 	 * window server's swap (dada g2k40s: 7.5-9 ms a frame in the display's driver, 10-30 frames a second).
+ 	 */
+-	if (scan_async) {
+-		sc.pending = true;
+-	} else if (!flush_taken(40000)) {
+-		sc.waits_long++;
++	sc.pending = true;
++	if (!scan_async) {
++		(void)await_scanout_flush(40000);
+ 	}
+ 	if (sc.shows % 1024 == 1) {
+ 		say("%llu frames flipped (%llu not taken within 40 ms)\n", sc.shows, sc.waits_long);
+@@ -448,15 +459,22 @@
+ }
+ 
+ /* The boot framebuffer again, as the loader set the pipes up (for the CPU's own drawing). */
+-void hakios_dada_scanout_panel(void);
+-void
++bool hakios_dada_scanout_panel(void);
++bool
+ hakios_dada_scanout_panel(void)
+ {
+-	if (sc.ready && !sc.on_panel && flush_taken(20000)) {
++	if (!sc.ready) {
++		return true;
++	}
++	if (!await_scanout_flush(20000)) {
++		return false;
++	}
++	if (!sc.on_panel) {
+ 		pipes_to_panel();
+ 		sc.shown = -1;
+-		(void)flush_taken(40000);
+-	}
++		sc.pending = true;
++	}
++	return await_scanout_flush(40000);
+ }
+ 
+ /*
+@@ -468,7 +486,7 @@
+ void
+ hakios_dada_scanout_end(uint8_t *fb, uint32_t row_bytes)
+ {
+-	if (!sc.ready || sc.on_panel || sc.shown < 0) {
++	if (!sc.ready || !await_scanout_flush(40000) || sc.on_panel || sc.shown < 0) {
+ 		return;
+ 	}
+ 	{
+@@ -478,13 +496,17 @@
+ 
+ 		for (uint32_t y = 0; y < sc.panel_h; y++) {
+ 			volatile uint32_t *to = (volatile uint32_t *)(fb + (size_t)y * row_bytes);
+-			const uint32_t *from = (const uint32_t *)(sc.buffer[sc.shown] + (size_t)(y - dy + sy) * sc.stride) + cx;
++			const uint32_t *from = y >= dy && y - dy < rows ?
++			    (const uint32_t *)(sc.buffer[sc.shown] + (size_t)(y - dy + sy) * sc.stride) + cx : NULL;
+ 
+ 			for (uint32_t x = 0; x < sc.panel_w; x++) {
+-				to[x] = (y >= dy && y < dy + rows) ? from[x] : 0;
++				to[x] = from != NULL ? from[x] : 0;
+ 			}
+ 		}
+ 	}
+-	hakios_dada_scanout_panel();
+-	say("the run ends: the picture is in the framebuffer again, the pipes on it (%llu frames flipped)\n", sc.shows);
+-}
++	if (hakios_dada_scanout_panel()) {
++		say("the run ends: the picture is in the framebuffer again, the pipes on it (%llu frames flipped)\n", sc.shows);
++	} else {
++		say("the run ends: the display has not confirmed the switch to the boot framebuffer\n");
++	}
++}
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -46,7 +46,7 @@
+ int hakios_dada_scanout_init(uint64_t fb, uint32_t panel_w, uint32_t panel_h, uint32_t row_bytes, uint32_t frame_bytes);
+ uint8_t * hakios_dada_scanout_buffer(uint32_t bytes);
+ bool hakios_dada_scanout_show(uint32_t stride, uint32_t w, uint32_t h);
+-void hakios_dada_scanout_panel(void);
++bool hakios_dada_scanout_panel(void);
+ void hakios_dada_scanout_end(uint8_t * fb, uint32_t row_bytes);
+ uint64_t kvtophys(vm_offset_t va);
+ }
+@@ -1212,7 +1212,13 @@
+ 			    swapWord(swap, SWAP_SURFACE(0)), swapWord(swap, SWAP_SURFACE(1)), swapWord(swap, SWAP_SURFACE(2)),
+ 			    swapWord(swap, SWAP_SURFACE(3)));
+ 		}
+-		hakios_dada_scanout_panel();
++		if (!hakios_dada_scanout_panel()) {
++			if (gTouchLat) {
++				redwood_tl("tl: scanout skipped swap %u while flip pending\n", swapWord(swap, SWAP_ID));
++			}
++			IOLockUnlock(fLock);
++			return;
++		}
+ 	}
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+ 		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));

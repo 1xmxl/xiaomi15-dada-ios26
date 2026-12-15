@@ -1,0 +1,62 @@
+--- a/bsd/dev/redwood_goodix.c
++++ b/bsd/dev/redwood_goodix.c
+@@ -1027,8 +1027,12 @@
+ #define FTS_ROMBOOT_CMD_START_APP       0x08
+ #define FTS_FLASH_PACKET_LENGTH         32		/* bytes per PRAM write */
+ 
++#if __has_include("redwood_focaltech_fw.h")
+ #include "redwood_focaltech_fw.h"
+-
++#define REDWOOD_HAS_FOCALTECH_FW 1
++#endif
++
++#ifdef REDWOOD_HAS_FOCALTECH_FW
+ /*
+  * Vendor fts_read_bootid(): send { 0x55, 0xAA } as a 2-byte framed write (treated as a write of
+  * one data byte 0xAA to register 0x55), wait 12 ms, then do a framed read of 2 bytes at
+@@ -1053,6 +1057,8 @@
+ }
+ 
++#endif
++
+ /* Vendor fts_wait_tp_to_valid: poll chip ID for up to TIMEOUT_READ_REG (1 s) at 200 ms steps. */
+ static bool
+ focaltech_wait_valid(uint8_t *high, uint8_t *low)
+ {
+@@ -1073,6 +1079,7 @@
+  * does. Try up to 3 times with escalating settle delays (12, 20, 28 ms). Returns true if the
+  * chip is sitting in its boot ROM, with { 0x56, 0x62 } read back from the boot-ID register.
+  */
++#ifdef REDWOOD_HAS_FOCALTECH_FW
+ static bool
+ focaltech_enter_boot_rom(void)
+ {
+@@ -1131,6 +1138,8 @@
+ 	return focaltech_write(cmd, NULL, 0);
+ }
+ 
++#endif
++
+ /*
+  * Full chip bring-up: look for an already-running firmware; if none, reset to boot ROM and
+  * download the embedded firmware into PRAM; then start it and wait for runtime to come up.
+@@ -1145,6 +1154,7 @@
+ 		return true;
+ 	}
+ 
++#ifdef REDWOOD_HAS_FOCALTECH_FW
+ 	if (!focaltech_enter_boot_rom()) {
+ 		if (verbose) {
+ 			printf("focaltech: chip not in boot ROM; last read runtime %02x %02x\n", high, low);
+@@ -1170,6 +1180,11 @@
+ 	if (verbose) {
+ 		printf("focaltech: firmware did not come up (last runtime read %02x %02x)\n", high, low);
+ 	}
++#else
++	if (verbose) {
++		printf("focaltech: PRAM firmware was not included in this build\n");
++	}
++#endif
+ 	return false;
+ }
+ 

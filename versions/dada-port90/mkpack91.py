@@ -1,0 +1,4 @@
+from pathlib import Path as P
+s=P('pack90.py').read_text().replace("prev=z.parent/'dada-port89'","prev=z").replace("internal/port89","internal/port90").replace("prev/'verified89.json'","prev/'verified90.json'").replace("z/'verified90.json'","z/'verified91.json'").replace("dest=d/'port90","dest=d/'port91").replace("merged.json","joined.json").replace("merged90-kernel","joined91-kernel").replace("9976ec8dc8162321f9d99bd2f48603de4dd42fbe3cdb52b0fe1291be064f30bc","ff04bf9107d834ae16a80c1cf8844769e4b5d9121830b6390fa5de8296772c8c").replace("args.extend(['dadascan_zc_slots=2','dadascan_zc_pipe=1'])","assert {'dadascan_zc_slots=2','dadascan_zc_pipe=1'}<=set(args)").replace("b'dadacpu_profile',","b'dadacpu_profile',b'_redwood_ufs_core0_is_suspended',b'_redwood_ufs_set_c0_xnu_idle',b'_redwood_ufs_core0_stats',")
+P('pack91.py').write_text(s)
+

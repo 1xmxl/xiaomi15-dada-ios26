@@ -1,0 +1,19 @@
+--- a/RedwoodMetalPlugin.mm
++++ b/RedwoodMetalPlugin.mm
+@@ -178,9 +178,7 @@
+         CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+     }
+     CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+-    if (strstr(me, "Poster")) {
+-        setenv("NB_MIN_COMMIT_MS", "100", 0);
+-    }
++    // NX789J G39: let VSync pace Poster.
+ 
+     static char turnip[1024];
+     if (!turnipLibraryPath(turnip, sizeof turnip)) {
+@@ -332,3 +330,5 @@
+     return redwood::clientDevice(port);
+ }
+ @end
++
++#include "prime-extension.inc"

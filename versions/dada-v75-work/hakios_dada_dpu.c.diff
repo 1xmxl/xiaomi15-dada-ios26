@@ -1,0 +1,53 @@
+--- a/hakios_dada_dpu.c
++++ b/hakios_dada_dpu.c
+@@ -55,6 +55,7 @@
+ #define INTF(n)                 (MDP + 0x34000u + 0x1000u * (n))
+ #define INTF_FRAME_COUNT        0x0acu
+ #define INTF_LINE_COUNT         0x0b0u
++static TUNABLE(uint32_t, scan_ack_probe_ms, "dadascan_ack_probe_ms", 0);
+ static TUNABLE(uint32_t, scan_latch_stride, "dadascan_latch_stride", 0);
+ #define SSPP_SRC_SIZE           0x00
+ #define SSPP_SRC_XY             0x08
+@@ -104,7 +105,7 @@
+ 	 * or its ordered latch worker updates driver_slots. */
+ 	uint32_t driver_slots, frame_before;
+ 	bool moving[3], track_frame;
+-	uint64_t repeat, guards, guard_expired, busy_panel;
++	uint64_t repeat, guards, busy_panel;
+ 	bool pending;                   /* a flip kicked and not yet seen taken (dadascan_async) */
+ } sc;
+ 
+@@ -290,18 +291,13 @@
+ 		return false;
+ 	}
+ 	if (sc.track_frame && dpu(INTF(sc.intf) + INTF_FRAME_COUNT) == sc.frame_before) {
+-		/* On an early CTL acknowledgement, give a running DSI counter time
+-		 * to cross the refresh edge. Some command-mode panels stop the counter
+-		 * at idle. In that case retain the existing CTL contract and log it. */
++		/* Frame count is not a reliable release event in command mode.
++		 * Keep this observation separate from actual CTL failure above. */
+ 		sc.guards++;
+-		for (uint32_t n = 0; n < 3; n++) {
++		/* For matched comparisons, 3 restores the v74 delay. */
++		for (uint32_t n = 0; n < scan_ack_probe_ms && n < 3; n++) {
+ 			IOSleep(1);
+ 			if (dpu(INTF(sc.intf) + INTF_FRAME_COUNT) != sc.frame_before) break;
+-		}
+-		if (dpu(INTF(sc.intf) + INTF_FRAME_COUNT) == sc.frame_before) {
+-			sc.guard_expired++;
+-			if (sc.guard_expired <= 4 || sc.guard_expired % 64 == 0)
+-				say("v74 sameframe count=%llu before=%u slot=%d\n", sc.guard_expired, sc.frame_before, sc.shown);
+ 		}
+ 	}
+ 	sc.track_frame = false;
+@@ -574,8 +570,8 @@
+ 	if (sc.zc_shows % 600 == 1) {
+ 		uint64_t now;
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+-		say("v74 scan us=%llu flips=%llu repeat=%llu guards=%llu expired=%llu timeout=%llu panel_busy=%llu tracking=%u\n",
+-		    now / 1000, sc.zc_shows, sc.repeat, sc.guards, sc.guard_expired, sc.waits_long, sc.busy_panel, (unsigned)sc.track_frame);
++		say("v75 scan us=%llu flips=%llu repeat=%llu same_at_ack=%llu timeout=%llu panel_busy=%llu tracking=%u\n",
++		    now / 1000, sc.zc_shows, sc.repeat, sc.guards, sc.waits_long, sc.busy_panel, (unsigned)sc.track_frame);
+ 	}
+ 	if (sc.shows % 1024 == 1) say("%llu frames flipped (%llu zero-copy, %llu not taken within 40 ms)\n", sc.shows, sc.zc_shows, sc.waits_long);
+ 	return true;

@@ -1,0 +1,2 @@
+PASS 635 simulated premature writes blocked, no control side effects, incomplete transport, 16000 ready calls, one registration per channel, five core services each, DMS/NAS routes, local and BAD_SVC counters, offline/online cycle
+PASS 635 simulated premature writes blocked, no control side effects, incomplete transport, 16000 ready calls, one registration per channel, five core services each, DMS/NAS routes, local and BAD_SVC counters, offline/online cycle

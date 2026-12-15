@@ -1,0 +1,141 @@
+--- a/hakios_bb_efs.c
++++ b/hakios_bb_efs.c
+@@ -16,7 +16,7 @@
+  * 2. LUN 5 Read-Only Snapshot + RAM Shadow (gated on boot-arg bb_efs=0/1, default 0):
+  *    - When bb_efs=0 (default): zero LUN 5 I/O, zero RAM allocation, zero overhead.
+  *    - When bb_efs=1: parses LUN 5 GPT (CRC32 verified), cross-checks partition geometry
+- *      against NX789J partition-table.md, reads ONLY modemst1/modemst2/fsg/fsc into
++ *      against device capacity and verified dada lengths, reads ONLY modemst1/modemst2/fsg/fsc into
+  *      kernel RAM shadows, records pure-integer SHA-256 digests, and NEVER reads ztecfg.
+  *    - hakios_bb_efs_write() mutates ONLY the RAM shadow (never touches UFS).
+  *    - hakios_bb_efs_verify() re-reads LUN 5 directly and compares SHA-256 against boot
+@@ -948,31 +948,60 @@
+ 	return a1 < b0 || b1 < a0;
+ }
+ 
+-static bool
++/* Only the backup header can locate its array. UEFI 5.3 permits a gap.
++ * All reads are bounded by both the device and the reserved GPT region. */
++static int
+ d96_secondary(uint8_t *scratch, uint64_t backup, uint64_t last,
+     uint32_t blocks, uint32_t count, uint32_t crc, const uint8_t *guid,
+     uint64_t first, const uint8_t *entries)
+ {
+-	if (backup <= blocks || backup - blocks <= last ||
+-	    efs_read_lun5(backup * EFS_SECTOR_BYTES, scratch, EFS_SECTOR_BYTES)) return false;
++	if (backup <= blocks || backup - blocks <= last) {
++		EFS_LOG("D96c GPT fail=reserved-space\n"); return EINVAL;
++	}
++	int rc = efs_read_lun5(backup * EFS_SECTOR_BYTES,scratch,EFS_SECTOR_BYTES);
++	if (rc) {
++		EFS_LOG("D96c GPT fail=backup-io rc=%d\n",rc); return rc;
++	}
+ 	uint32_t n = efs_le32(scratch+12);
+ 	if (memcmp(scratch,"EFI PART",8) || efs_le32(scratch+8)!=0x10000u ||
+-	    n<92 || n>EFS_SECTOR_BYTES || efs_le32(scratch+20) ||
+-	    efs_le32(scratch+16)!=efs_gpt_crc32(scratch,n,true) ||
+-	    efs_le64(scratch+24)!=backup || efs_le64(scratch+32)!=1 ||
+-	    efs_le64(scratch+40)!=first || efs_le64(scratch+48)!=last ||
+-	    memcmp(scratch+56,guid,16) || efs_le64(scratch+72)!=backup-blocks ||
+-	    efs_le32(scratch+80)!=count || efs_le32(scratch+84)!=128 ||
+-	    efs_le32(scratch+88)!=crc) return false;
++	    n<92 || n>EFS_SECTOR_BYTES || efs_le32(scratch+20)) {
++		EFS_LOG("D96c GPT fail=backup-format\n"); return EINVAL;
++	}
++	if (efs_le32(scratch+16)!=efs_gpt_crc32(scratch,n,true)) {
++		EFS_LOG("D96c GPT fail=backup-header-crc\n"); return EINVAL;
++	}
++	if (efs_le64(scratch+24)!=backup || efs_le64(scratch+32)!=1 ||
++	    efs_le64(scratch+40)!=first || efs_le64(scratch+48)!=last) {
++		EFS_LOG("D96c GPT fail=backup-geometry\n"); return EINVAL;
++	}
++	if (memcmp(scratch+56,guid,16)) {
++		EFS_LOG("D96c GPT fail=unit-identity\n"); return EINVAL;
++	}
++	uint64_t table = efs_le64(scratch+72);
++	EFS_LOG("D96c GPT table=%llu blocks=%u\n",(unsigned long long)table,blocks);
++	if (table <= last || table > backup-blocks || efs_le32(scratch+80)!=count ||
++	    efs_le32(scratch+84)!=EFS_GPT_ENTRY_BYTES) {
++		EFS_LOG("D96c GPT fail=array-bounds\n"); return EINVAL;
++	}
++	if (efs_le32(scratch+88)!=crc) {
++		EFS_LOG("D96c GPT fail=array-crc-field\n"); return EINVAL;
++	}
+ 	for (uint32_t i=0;i<blocks;i++) {
+-		size_t nbytes = (size_t)count * 128u - i * EFS_SECTOR_BYTES;
++		size_t nbytes = (size_t)count * EFS_GPT_ENTRY_BYTES - i * EFS_SECTOR_BYTES;
+ 		if (nbytes > EFS_SECTOR_BYTES) nbytes = EFS_SECTOR_BYTES;
+-		if (efs_read_lun5((backup-blocks+i)*EFS_SECTOR_BYTES,scratch,EFS_SECTOR_BYTES) ||
+-		    memcmp(scratch,entries+i*EFS_SECTOR_BYTES,nbytes)) return false;
+-	}
+-	return true;
+-}
+-
++		rc = efs_read_lun5((table+i)*EFS_SECTOR_BYTES,scratch,EFS_SECTOR_BYTES);
++		if (rc) {
++			EFS_LOG("D96c GPT fail=array-io block=%u rc=%d\n",i,rc); return rc;
++		}
++		/* Exact comparison to the CRC-validated primary also checks the backup CRC. */
++		if (memcmp(scratch,entries+i*EFS_SECTOR_BYTES,nbytes)) {
++			EFS_LOG("D96c GPT fail=array-content block=%u\n",i); return EINVAL;
++		}
++	}
++	return 0;
++}
++
++extern int redwood_ufs_efs_geometry(uint64_t *,uint32_t *);
+ static int
+ efs_parse_lun5_gpt(struct efs_gpt_geom *out)
+ {
+@@ -989,6 +1018,13 @@
+ 		return ENOMEM;
+ 	}
+ 
++	uint64_t blocks96=0;
++	uint32_t bytes96=0;
++	err = redwood_ufs_efs_geometry(&blocks96,&bytes96);
++	if (err || bytes96 != EFS_SECTOR_BYTES || blocks96 < 6 || blocks96 > EFS_LUN5_MAX_BLOCKS) {
++		EFS_LOG("D96c GPT fail=unit-size rc=%d blocks=%llu width=%u\n",err,(unsigned long long)blocks96,bytes96);
++		EFS_FREE(hdr,EFS_SECTOR_BYTES); return err ? err : EINVAL;
++	}
+ 	/* Read LUN 5 primary GPT header at LBA 1 (byte offset 4096). */
+ 	err = efs_read_lun5(EFS_SECTOR_BYTES, hdr, EFS_SECTOR_BYTES);
+ 	if (err != 0) {
+@@ -1035,6 +1071,12 @@
+ 		EFS_FREE(hdr, EFS_SECTOR_BYTES);
+ 		return EINVAL;
+ 	}
++	EFS_LOG("D96c GPT blocks=%llu alternate=%llu last=%llu count=%u\n",
++	    (unsigned long long)blocks96,(unsigned long long)backup_lba,(unsigned long long)last_usable,entry_count);
++	if (backup_lba != blocks96-1) {
++		EFS_LOG("D96c GPT fail=unit-end\n");
++		EFS_FREE(hdr,EFS_SECTOR_BYTES); return EINVAL;
++	}
+ 	uint8_t guid96[16];
+ 	memcpy(guid96,hdr+56,16);
+ 	EFS_FREE(hdr, EFS_SECTOR_BYTES);
+@@ -1060,10 +1102,10 @@
+ 
+ 	hdr = (uint8_t *)EFS_ALLOC(EFS_SECTOR_BYTES);
+ 	if (!hdr) { EFS_FREE(entries,entries_bytes); return ENOMEM; }
+-	bool mirror = d96_secondary(hdr,backup_lba,last_usable,entry_blocks,entry_count,
++	int mirror_rc = d96_secondary(hdr,backup_lba,last_usable,entry_blocks,entry_count,
+ 	    entries_crc,guid96,first_usable,entries);
+ 	EFS_FREE(hdr,EFS_SECTOR_BYTES);
+-	if (!mirror) { EFS_LOG("D96a secondary GPT unavailable or mismatched\n"); EFS_FREE(entries,entries_bytes); return EINVAL; }
++	if (mirror_rc) { EFS_FREE(entries,entries_bytes); return mirror_rc; }
+ 
+ 	for (uint32_t i = 0; i < entry_count; i++) {
+ 		const uint8_t *e = entries + (size_t)i * EFS_GPT_ENTRY_BYTES;
+@@ -1092,9 +1134,9 @@
+ 		for (unsigned p=0;p<(unsigned)HAKIOS_EFS_COUNT;p++) {
+ 			bool named = efs_gpt_name_eq_ascii(e+56,g_efs_part_specs[p].name);
+ 			bool typed = !memcmp(e,g_efs_part_specs[p].type_guid,16);
+-			if (named) EFS_LOG("D96a entry %s first=%llu blocks=%llu type_ok=%u\n",
++			if (named) EFS_LOG("D96c entry %s first=%llu blocks=%llu type_ok=%u\n",
+ 			    g_efs_part_specs[p].name,(unsigned long long)ef,(unsigned long long)(el-ef+1),(unsigned)typed);
+-			if (named != typed) { EFS_FREE(entries,entries_bytes); return EINVAL; }
++			if (named != typed) { EFS_LOG("D96c GPT fail=type-name expected=%s\n",g_efs_part_specs[p].name); EFS_FREE(entries,entries_bytes); return EINVAL; }
+ 		}
+ 		/* Track ztecfg bounds ONLY for non-overlap verification; NEVER read its data LBAs. */
+ 		if (efs_gpt_name_eq_ascii(e + 56, "ztecfg") ||

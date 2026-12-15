@@ -1,0 +1,13 @@
+--- a/hakios_nx789j_modem.c
++++ b/hakios_nx789j_modem.c
+@@ -8814,7 +8814,9 @@
+ static uint32_t
+ mpss_l1_default_delay_s(uint32_t mode, bool bb_bridge_enabled)
+ {
+-	return (bb_bridge_enabled && mode >= 5U) ? MPSS_L1_BB_DEFAULT_DELAY_S : MPSS_L1_DEFAULT_DELAY_S_VAL;
++	/* Use the same startup schedule for standalone M2 as for M1 + CommCenter. */
++	return (mode == 6U || (bb_bridge_enabled && mode >= 5U)) ?
++	    MPSS_L1_BB_DEFAULT_DELAY_S : MPSS_L1_DEFAULT_DELAY_S_VAL;
+ }
+ 
+ struct mpss_bb_ready_gate {

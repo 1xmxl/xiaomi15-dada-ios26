@@ -1,0 +1,48 @@
+--- a/hakios_dada_gpu.c
++++ b/hakios_dada_gpu.c
+@@ -393,7 +393,20 @@
+ void
+ dada_gpu_flush_cache_range(void *start, uint64_t size)
+ {
+-	flush_cache_range((vm_offset_t)start, size);
++	vm_offset_t line = (vm_offset_t)start & ~(vm_offset_t)63;
++	const vm_offset_t end = (vm_offset_t)start + size;
++	/* Keep the small-range loop short. Advance by a full batch only
++	 * when the entire 256 bytes are within the original line span. */
++	if (size >= 256 && line < end) {
++		do {
++			__asm__ volatile ("dc civac, %0\n\tdc civac, %1\n\tdc civac, %2\n\tdc civac, %3"
++			    : : "r"(line), "r"(line + 64), "r"(line + 128), "r"(line + 192) : "memory");
++			line += 256;
++		} while (end - line >= 256);
++	}
++	for (; line < end; line += 64) {
++		__asm__ volatile ("dc civac, %0" : : "r"(line) : "memory");
++	}
+ }
+ 
+ static void
+@@ -2601,7 +2614,9 @@
+ 	}
+ 
+ 	volatile uint32_t *word = (volatile uint32_t *)(core_scratch.memory + RING_FENCE_AT(ring));
+-	to_memory((vm_offset_t)word, sizeof(*word));
++	/* The naturally aligned 32-bit mailbox fits in one cache line.
++	 * Keep both the clean/invalidate and the completion barrier. */
++	__asm__ volatile ("dc civac, %0\n\tdsb sy" : : "r"((vm_offset_t)word & ~(vm_offset_t)63) : "memory");
+ 	finished = *word;
+ 	/* The GPU publishes its fence after completing the associated memory writes. */
+ 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+@@ -2973,9 +2988,9 @@
+ bool
+ hakios_dada_gpu_wait_fence_irq(uint32_t ticket, uint64_t timeout_us)
+ {
+-	if (ticket == 0 || dada_gpu_done(ticket)) {
+-		return true;
+-	}
++	/* gpuWaitLockFree already sampled the fence. Recheck after arming
++	 * to cover an IRQ before registration. A wake alone never completes it. */
++	if (ticket == 0) return true;
+ 	if (!hakios_dada_gpu_fence_irq_active() || timeout_us == 0) {
+ 		return false;
+ 	}

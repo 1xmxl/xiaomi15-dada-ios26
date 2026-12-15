@@ -1,0 +1,3 @@
+PASS bridge-a all original nodes unchanged, unsigned identity fields, 5 negative controls, 27 firmware hashes, image chunk present
+PASS bridge-b all original nodes unchanged, unsigned identity fields, 5 negative controls, 27 firmware hashes, image chunk present
+PASS 5 boot argument profiles, non-bridge ramdisks identical

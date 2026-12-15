@@ -1,0 +1,199 @@
+--- a/MiniFramebufferDCS.inc
++++ b/MiniFramebufferDCS.inc
+@@ -1,55 +1,20 @@
+-/*
+- * The panel's own brightness, DCS 0x51 over DSI0, for the brightness iOS asks for
+- * (MiniAppleARMBacklight.cpp turns IOMFBBrightnessLevel into a panel value of 5 to 0x1a5e).
+- *
+- * Boot-arg fb_dcs, DCS_DEFAULT without it:
+- *   1  read only: DSI0's registers as the loader left them, and INTF1's frame count over 100 ms
+- *   2  1, then two DCS reads, 0x0A (power mode) and 0x52 (brightness); the panel's state is not changed
+- *   3  2, then one write 51 03 5A, read back after 100 ms; when the panel already read 0x35a, also
+- *      0x200 and 0x35a again, so that the read-back tells a write that took effect from one that did not
+- *   4  2, then every value iOS asks for: at most one write per refresh (120 Hz), the last value always
+- *      written; the first DCS_CHECKS times the requests stop for 300 ms the panel is read back
+- * The first thing that is not as expected (DSI0 laid out otherwise, the controller busy or erroring,
+- * no DMA_DONE, INTF1's frames stopped) ends the commands for the rest of the boot: a panel driver chip
+- * that hangs comes back only with a restart. A read that gets no answer only ends the reads. Only
+- * these packets are sent: 51 with two bytes, and for the reads Set Maximum Return Packet Size (0x37)
+- * and a DCS read (0x06) of 0x52 or 0x0A.
+- *
+- * Packets go through the command FIFO of DSI's test pattern generator, so the command DMA reads no
+- * memory and needs no display SMMU mapping; DMA_CMD_OFFSET (the boot loader's buffer) is only printed.
+- * The sequence is the one of ShueiTsuki/data-a-live 0139-0141 (SM8850, Xiaomi command mode panel:
+- * 0x51 took effect at the next frame, and 0x52 read it back, 1370 written, 0x055a read 100 ms later)
+- * and of Shad0w23333/UniXNU-OnePlus13T's PeripheralIO.h (SM8750, DSI0 at the same address, its
+- * offsets from Qualcomm's dsi_ctrl_hw_cmn.c), which also gives the interrupt enables and error masks.
+- * Offsets marked "unchecked" have no other source here; fb_dcs=1 prints them before anything is sent.
+- *   0x000 HW_VERSION       0x2009xxxx expected (dsi-ctrl-hw-v2.9; PeripheralIO.h's check)
+- *   0x004 CTRL             bit 0 DSI_EN, bit 2 CMD_MODE_EN
+- *   0x008 STATUS           bit 1 command DMA busy, bit 2 MDP stream busy (PeripheralIO.h)
+- *   0x00c FIFO_STATUS      error bits 0xcccc0480
+- *   0x03c COMMAND_MODE_DMA_CTRL  bit 28 embedded, bit 26 low power, bits 31:30 broadcast
+- *   0x048 DMA_CMD_OFFSET   unchecked (downstream dsi_ctrl_reg.h, from memory); read only
+- *   0x04c DMA_CMD_LENGTH   bytes of the packet, padding not counted
+- *   0x068 ACK_ERR_STATUS   0x06c RDBK_DATA0 (DI, data0, data1, ECC from bit 31 down; data-a-live)
+- *   0x07c RDBK_DATATYPE0, 0x1d4 RDBK_DATA_CTRL: unchecked names, printed only (data-a-live prints them)
+- *   0x084 TRIG_CTRL        bits 3:0 DMA trigger, 4 = software; bit 12 BLOCK_DMA_WITHIN_FRAME unchecked
+- *                          (mainline msm dsi.xml.h, from memory: mainline counts 6G offsets 4 lower)
+- *   0x090 CMD_MODE_DMA_SW_TRIGGER
+- *   0x0c0 TIMEOUT_STATUS   bit 0 HS TX, bit 4 LP RX, bit 8 BTA
+- *   0x110 INT_CTRL         bit 0 DMA_DONE (write 1 to clear), bit 24 DSI_ERROR; enables 0xa222aa02
+- *   0x15c TEST_PATTERN_GEN_CTRL 0x30006 while the FIFO holds a packet; 0x17c the FIFO; 0x1ec its reset
+- *   0x390 name unknown: both ports clear bit 1 for a FIFO packet; put back afterwards
+- * INTF1's INTF_FRAME_COUNT (0xac) is MiniFramebufferFlip.inc's; it went up 25 in 200 ms (bo53).
+- * Included by MiniFramebufferFlip.inc, after MiniFramebufferDim.inc.
++static IOService *dcsProvider;
++extern "C" vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
++extern "C" bool dada_o3_scan_ready(void);
++extern "C" uint32_t dada_o3_frames(void);
++void MiniAppleARMBacklightStart(IOService *);
++/* Xiaomi 15 O3, K90 command transport. fb_dcs=1 observes, 4 enables the slider.
++ * Keep boot DBV on attachment. No mixer fallback or automatic brightness changes.
+  */
+-
+-#define DCS_DEFAULT             4u              /* fb_dcs without the boot-arg */
++#define DCS_DEFAULT 0u
+ 
+ static TUNABLE(uint32_t, gDcs, "fb_dcs", DCS_DEFAULT);
+ 
+ /* MiniAppleARMBacklight.cpp's: bl_trace=1 traces every request there and every write the panel gets here. */
+ extern "C" {
+-extern uint32_t annibale_bl_trace;
+-void annibale_tl(const char * format, ...) __printflike(1, 2);
++static const uint32_t annibale_bl_trace = 0;
++static const uint32_t gFBIdleProbe = 0;
++void redwood_tl(const char * format, ...) __printflike(1, 2);
+ }
+ 
+ #define DCS_DSI0_PHYS           0x0ae94000UL
+@@ -94,9 +59,9 @@
+ #define DSI_390_FIFO_CLEAR      0x2u
+ #define DSI_INTF_FRAME_COUNT    0xac
+ 
+-#define DCS_PANEL_MIN           5u              /* qcom,mdss-dsi-bl-min-level */
+-#define DCS_PANEL_MAX           0x1a5eu         /* mi,mdss-fac-brightness-max-level: above it taken as high brightness */
+-#define DCS_TEST_LEVEL          0x35au          /* qcom,mdss-brightness-init-level */
++#define DCS_PANEL_MIN 25u
++#define DCS_PANEL_MAX 2731u
++#define DCS_TEST_LEVEL 307u
+ #define DCS_TEST_OTHER          0x200u
+ #define DCS_PERIOD_US           8333u           /* one refresh at 120 Hz (qcom,mdss-dsi-panel-framerate) */
+ #define DCS_IDLE_POLLS          200u            /* x 100 us */
+@@ -181,7 +146,7 @@
+ static uint32_t
+ dcs_frames(void)
+ {
+-	return flip_rd(FLIP_INTF(1) + DSI_INTF_FRAME_COUNT);
++	return dada_o3_frames();
+ }
+ 
+ /*
+@@ -343,10 +308,10 @@
+ 	uint64_t sent_now = mach_absolute_time();
+ 	__atomic_store_n(&dcs.sentAt, sent_now, __ATOMIC_RELEASE);
+ 	if (trace_power) {
+-		annibale_tl("fb power: dbv=%u at=%llu us\n", value, micros(sent_now));
++		redwood_tl("fb power: dbv=%u at=%llu us\n", value, micros(sent_now));
+ 	}
+ 	if (annibale_bl_trace != 0) {
+-		annibale_tl("tl: B dcs #%u dbv %u at %llu\n", dcs.writes, value, micros(sent_now));
++		redwood_tl("tl: B dcs #%u dbv %u at %llu\n", dcs.writes, value, micros(sent_now));
+ 	}
+ 	return true;
+ }
+@@ -409,7 +374,7 @@
+ 	return NULL;
+ }
+ 
+-extern "C" bool annibale_backlight_load(uint32_t *panel_v_out, uint32_t *millinits_out);
++
+ 
+ /* The start's checks, with dcs.lock held. */
+ static void
+@@ -445,12 +410,9 @@
+ 		return;
+ 	}
+ 	dcs.state = gDcs >= 4 ? DCS_READY : DCS_OFF;
+-	if (gDcs >= 4) {
+-		uint32_t saved_v = DCS_PANEL_MAX;
+-		if (!annibale_backlight_load(&saved_v, NULL) || saved_v < 5 || saved_v > DCS_PANEL_MAX) {
+-			saved_v = DCS_PANEL_MAX;
+-		}
+-		dcs_write(saved_v, true);
++	/* Keep boot brightness. Do not force the donor default or write on registration. */
++	if (dcs.state == DCS_READY && boot >= DCS_PANEL_MIN && boot <= DCS_PANEL_MAX) {
++		__atomic_store_n(&dcs.sent, boot, __ATOMIC_RELAXED);
+ 	}
+ 	IOLog("MiniIOMobileFramebuffer: dcs: %s\n", gDcs >= 4 ? "brightness goes to the panel" : "tests done, nothing more sent");
+ }
+@@ -464,6 +426,15 @@
+ 	IOLockLock(dcs.lock);
+ 	if (dcs.state == DCS_START) {
+ 		dcs_test();
++		if (dcsProvider != NULL) {
++			IOService *provider = dcsProvider;
++			dcsProvider = NULL;
++			bool ready = dcs.state == DCS_READY;
++			IOLockUnlock(dcs.lock);
++			if (ready) MiniAppleARMBacklightStart(provider);
++			provider->release();
++			return;
++		}
+ 	}
+ 	want = __atomic_load_n(&dcs.want, __ATOMIC_ACQUIRE);
+ 	now = mach_absolute_time();
+@@ -471,7 +442,7 @@
+ 	if (dcs.state == DCS_READY && want != 0 && want != dcs.sent) {
+ 		if (now < next) {
+ 			thread_call_enter_delayed(dcs.call, next);
+-		} else if (flip_resume_probe_locked("dcs-write", false)) {
++		} else if (dada_o3_scan_ready()) {
+ 			if (dcs_write(want, dcs.writes < DCS_LOGGED_WRITES || dcs.writes % 256 == 0) && dcs.canRead &&
+ 			    dcs.checks < DCS_CHECKS) {
+ 				clock_interval_to_deadline(DCS_SETTLE_MS, kMillisecondScale, &settle);
+@@ -490,7 +461,7 @@
+ 
+ 	IOLockLock(dcs.lock);
+ 	if (dcs.state == DCS_READY && dcs.canRead && dcs.checks < DCS_CHECKS &&
+-	    flip_resume_probe_locked("dcs-read", true)) {
++	    dada_o3_scan_ready()) {
+ 		dcs.checks++;
+ 		read = dcs_read(0x52);
+ 		IOLog("MiniIOMobileFramebuffer: dcs: check %u of %u: panel reads %d, %#x written last (%s)\n", dcs.checks, DCS_CHECKS,
+@@ -528,9 +499,9 @@
+ 
+ /* From flip_start, MDSS mapped and its register clocks on. The checks run on a thread call: boot goes on. */
+ static void
+-dcs_start(void)
+-{
+-	if (gDcs == 0) {
++dcs_start(IOService *provider)
++{
++	if ((gDcs != 1 && gDcs != 4) || !dada_o3_scan_ready()) {
+ 		return;
+ 	}
+ 	dcs.dsi = ml_io_map(DCS_DSI0_PHYS, DCS_DSI_SIZE);
+@@ -542,7 +513,22 @@
+ 		return;
+ 	}
+ 	nanoseconds_to_absolutetime((uint64_t) DCS_PERIOD_US * NSEC_PER_USEC, &dcs.period);
++	if (gDcs == 4) { provider->retain(); dcsProvider = provider; }
+ 	dcs.state = DCS_START;
+ 	IOLog("MiniIOMobileFramebuffer: dcs: fb_dcs=%u\n", gDcs);
+ 	thread_call_enter(dcs.call);
+ }
++
++/* K90 queues nonzero levels, while display power stays owned by dada. */
++extern "C" uint32_t hakios_dada_panel_get_brightness(void) {
++	return __atomic_load_n(&dcs.sent, __ATOMIC_RELAXED);
++}
++extern "C" bool hakios_dada_panel_set_brightness(uint32_t dbv) {
++	return dada_o3_scan_ready() && MiniIOMobileFramebufferDCS(dbv);
++}
++extern "C" bool hakios_dada_panel_blank_dbv(void) {
++	return MiniIOMobileFramebufferDCS(0);
++}
++extern "C" bool hakios_dada_panel_is_off(void) {
++	return !dada_o3_scan_ready() || dcs.state == DCS_FAILED || dcs.state == DCS_OFF;
++}

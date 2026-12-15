@@ -1,0 +1,33 @@
+--- a/hakios_dada_dpu.c
++++ b/hakios_dada_dpu.c
+@@ -543,7 +543,8 @@
+ 	uint32_t sy = h > sc.panel_h ? (h - sc.panel_h) / 2 : 0, rows = MIN(h, sc.panel_h);
+ 	uint32_t dy = h < sc.panel_h ? (sc.panel_h - h) / 2 : 0;
+ 	if (!sc.ready || slot < 0 || (uint32_t)slot >= sc.zc_slots || sc.buffer[slot] == NULL || cx < 0) return false;
+-	if (!await_scanout_flush(20000)) return false;
++	/* The presenter drained the prior latch before taking the gate. */
++	if (sc.pending) return false;
+ 	if (slot == sc.shown && !sc.on_panel) sc.repeat++;
+ 	/* Both scanout paths program identical geometry. Restoring panel
+ 	 * registers invalidates the cache through on_panel. Refresh all fields
+@@ -573,6 +574,12 @@
+ 	__atomic_store_n(&sc.on_panel, false, __ATOMIC_RELEASE);
+ 	__atomic_store_n(&sc.shown, slot, __ATOMIC_RELEASE);
+ 	sc.shows++; sc.zc_shows++; sc.pending = true;
++	return true;
++}
++
++void hakios_dada_scanout_report_slot(void);
++void hakios_dada_scanout_report_slot(void)
++{
+ 	if (sc.zc_shows % 600 == 1) {
+ 		uint64_t now;
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+@@ -580,7 +587,6 @@
+ 		    now / 1000, sc.zc_shows, sc.repeat, sc.guards, sc.waits_long, sc.busy_panel, (unsigned)sc.track_frame);
+ 	}
+ 	if (sc.shows % 1024 == 1) say("%llu frames flipped (%llu zero-copy, %llu not taken within 40 ms)\n", sc.shows, sc.zc_shows, sc.waits_long);
+-	return true;
+ }
+ 
+ /*

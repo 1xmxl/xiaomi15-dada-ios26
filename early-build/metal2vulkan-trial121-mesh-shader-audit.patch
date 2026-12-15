@@ -1,0 +1,59 @@
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1212,6 +1212,10 @@
+             };
+             let flags = vk::PipelineShaderStageCreateFlags::from_raw(stage.stage_flags.as_raw());
+             let kind = vk::ShaderStageFlags::from_raw(stage.stage.as_raw());
++            #[cfg(target_os = "ios")]
++            if shader_audit_enabled() {
++                emit_shader_audit(kind, &stage.entry_point, &words);
++            }
+             let info = vk::ShaderModuleCreateInfo::default().code(&words);
+             // SAFETY: the words are the translator's SPIR-V with its constants fixed, valid where
+             // the translator's are, for the features device creation enabled.
+@@ -1497,6 +1501,45 @@
+     }
+ }
+ 
++#[cfg(target_os = "ios")]
++fn shader_audit_enabled() -> bool {
++    use std::{path::Path, sync::OnceLock};
++
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    *ENABLED.get_or_init(|| {
++        std::env::var_os("DADA_MESH_SHADER_AUDIT").is_some_and(|value| value == "1")
++            && std::env::args_os().next().is_some_and(|path| {
++                Path::new(&path).file_name().is_some_and(|name| name == "metal_mesh")
++            })
++    })
++}
++
++#[cfg(target_os = "ios")]
++fn emit_shader_audit(stage: vk::ShaderStageFlags, entry: &str, words: &[u32]) {
++    use std::fmt::Write as _;
++    use std::io::Write as _;
++    use std::sync::atomic::{AtomicU32, Ordering};
++
++    if words.len() > 8192 || !matches!(entry, "meshVertex" | "meshFragment" | "main") {
++        return;
++    }
++    static NEXT: AtomicU32 = AtomicU32::new(1);
++    let id = NEXT.fetch_add(1, Ordering::Relaxed);
++    if id > 32 {
++        return;
++    }
++    let stderr = std::io::stderr();
++    let mut log = stderr.lock();
++    let _ = writeln!(log, "MESH_SHADER_AUDIT id={id} stage={} entry={entry} words={}", stage.as_raw(), words.len());
++    for (offset, chunk) in words.chunks(16).enumerate() {
++        let mut line = format!("MESH_SHADER_WORDS id={id} offset={} ", offset * 16);
++        for word in chunk {
++            let _ = write!(line, "{word:08x}");
++        }
++        let _ = writeln!(log, "{line}");
++    }
++}
++
+ /// Gives `stages`' modules to the reaper: a creation that failed after making them.
+ fn release(core: &Core, stages: &[Module]) {
+     for stage in stages {

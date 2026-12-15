@@ -1,0 +1,187 @@
+--- a/hakios_bb_efs.c
++++ b/hakios_bb_efs.c
+@@ -947,6 +947,31 @@
+ 	return a1 < b0 || b1 < a0;
+ }
+ 
++static bool
++d96_secondary(uint8_t *scratch, uint64_t backup, uint64_t last,
++    uint32_t blocks, uint32_t count, uint32_t crc, const uint8_t *guid,
++    uint64_t first, const uint8_t *entries)
++{
++	if (backup <= blocks || backup - blocks <= last ||
++	    efs_read_lun5(backup * EFS_SECTOR_BYTES, scratch, EFS_SECTOR_BYTES)) return false;
++	uint32_t n = efs_le32(scratch+12);
++	if (memcmp(scratch,"EFI PART",8) || efs_le32(scratch+8)!=0x10000u ||
++	    n<92 || n>EFS_SECTOR_BYTES || efs_le32(scratch+20) ||
++	    efs_le32(scratch+16)!=efs_gpt_crc32(scratch,n,true) ||
++	    efs_le64(scratch+24)!=backup || efs_le64(scratch+32)!=1 ||
++	    efs_le64(scratch+40)!=first || efs_le64(scratch+48)!=last ||
++	    memcmp(scratch+56,guid,16) || efs_le64(scratch+72)!=backup-blocks ||
++	    efs_le32(scratch+80)!=count || efs_le32(scratch+84)!=128 ||
++	    efs_le32(scratch+88)!=crc) return false;
++	for (uint32_t i=0;i<blocks;i++) {
++		size_t nbytes = (size_t)count * 128u - i * EFS_SECTOR_BYTES;
++		if (nbytes > EFS_SECTOR_BYTES) nbytes = EFS_SECTOR_BYTES;
++		if (efs_read_lun5((backup-blocks+i)*EFS_SECTOR_BYTES,scratch,EFS_SECTOR_BYTES) ||
++		    memcmp(scratch,entries+i*EFS_SECTOR_BYTES,nbytes)) return false;
++	}
++	return true;
++}
++
+ static int
+ efs_parse_lun5_gpt(struct efs_gpt_geom *out)
+ {
+@@ -1009,8 +1034,11 @@
+ 		EFS_FREE(hdr, EFS_SECTOR_BYTES);
+ 		return EINVAL;
+ 	}
++	uint8_t guid96[16];
++	memcpy(guid96,hdr+56,16);
+ 	EFS_FREE(hdr, EFS_SECTOR_BYTES);
+ 	hdr = NULL;
++	if (!efs_gpt_entry_used(guid96)) return EINVAL;
+ 
+ 	entries_bytes = (size_t)entry_blocks * (size_t)EFS_SECTOR_BYTES;
+ 	entries = (uint8_t *)EFS_ALLOC(entries_bytes);
+@@ -1028,6 +1056,13 @@
+ 		EFS_FREE(entries, entries_bytes);
+ 		return EINVAL;
+ 	}
++
++	hdr = (uint8_t *)EFS_ALLOC(EFS_SECTOR_BYTES);
++	if (!hdr) { EFS_FREE(entries,entries_bytes); return ENOMEM; }
++	bool mirror = d96_secondary(hdr,backup_lba,last_usable,entry_blocks,entry_count,
++	    entries_crc,guid96,first_usable,entries);
++	EFS_FREE(hdr,EFS_SECTOR_BYTES);
++	if (!mirror) { EFS_FREE(entries,entries_bytes); return EINVAL; }
+ 
+ 	for (uint32_t i = 0; i < entry_count; i++) {
+ 		const uint8_t *e = entries + (size_t)i * EFS_GPT_ENTRY_BYTES;
+@@ -1044,6 +1079,20 @@
+ 			return EINVAL;
+ 		}
+ 
++		/* A second name for any sector invalidates the entire map. */
++		if (!efs_gpt_entry_used(e+16)) { EFS_FREE(entries,entries_bytes); return EINVAL; }
++		for (uint32_t j=0; j<i; j++) {
++			const uint8_t *old = entries + (size_t)j * EFS_GPT_ENTRY_BYTES;
++			if (efs_gpt_entry_used(old) && (!memcmp(old+16,e+16,16) ||
++			    !efs_ranges_disjoint(ef,el,efs_le64(old+32),efs_le64(old+40)))) {
++				EFS_FREE(entries,entries_bytes); return EINVAL;
++			}
++		}
++		for (unsigned p=0;p<(unsigned)HAKIOS_EFS_COUNT;p++) {
++			bool named = efs_gpt_name_eq_ascii(e+56,g_efs_part_specs[p].name);
++			bool typed = !memcmp(e,g_efs_part_specs[p].type_guid,16);
++			if (named != typed) { EFS_FREE(entries,entries_bytes); return EINVAL; }
++		}
+ 		/* Track ztecfg bounds ONLY for non-overlap verification; NEVER read its data LBAs. */
+ 		if (efs_gpt_name_eq_ascii(e + 56, "ztecfg") ||
+ 		    memcmp(e + 0, g_ztecfg_type_guid, 16u) == 0) {
+@@ -1073,17 +1122,11 @@
+ 				EFS_FREE(entries, entries_bytes);
+ 				return EINVAL;
+ 			}
+-			/* Cross-check geometry against verified NX789J partition-table.md. */
+-			if (ef != g_efs_part_specs[p].expected_first_lba ||
+-			    el != g_efs_part_specs[p].expected_last_lba ||
+-			    sectors != g_efs_part_specs[p].expected_sectors) {
+-				EFS_LOG("bb_efs: LUN5 GPT geometry mismatch for %s (got %llu..%llu, want %llu..%llu)\n",
+-				    g_efs_part_specs[p].name,
+-				    (unsigned long long)ef, (unsigned long long)el,
+-				    (unsigned long long)g_efs_part_specs[p].expected_first_lba,
+-				    (unsigned long long)g_efs_part_specs[p].expected_last_lba);
+-				EFS_FREE(entries, entries_bytes);
+-				return EINVAL;
++			/* Only use LBAs from this device. Keep known size and type checks. */
++			if (sectors != g_efs_part_specs[p].expected_sectors) {
++				EFS_LOG("D96 unsupported EFS length %s %llu\n",g_efs_part_specs[p].name,
++				    (unsigned long long)sectors);
++				EFS_FREE(entries,entries_bytes); return EINVAL;
+ 			}
+ 			bytes = sectors * EFS_SECTOR_BYTES;
+ 			out->first_lba[p] = ef;
+@@ -1120,6 +1163,19 @@
+ 	return 0;
+ }
+ 
++int
++hakios_bb_efs_check_layout(void)
++{
++	struct efs_gpt_geom g;
++	int err = efs_parse_lun5_gpt(&g);
++	if (!err) {
++		for (unsigned i=0;i<(unsigned)HAKIOS_EFS_COUNT;i++)
++			EFS_LOG("D96 GPT %s first=%llu blocks=%llu\n",g_efs_part_specs[i].name,
++			    (unsigned long long)g.first_lba[i],(unsigned long long)(g.size_bytes[i]/EFS_SECTOR_BYTES));
++	}
++	return err;
++}
++
+ /* ---- Public EFS Snapshot + RAM Shadow API ---- */
+ 
+ void
+@@ -1149,7 +1205,7 @@
+ 	EFS_LOCK();
+ 	if (EFS_ATOMIC_LOAD_BOOL(&g_efs_ready)) {
+ 		EFS_UNLOCK();
+-		return 0; /* Idempotent: keep existing RAM shadow & boot SHA-256 intact */
++		return hakios_bb_efs_tamper_latched() ? EIO : 0;
+ 	}
+ 
+ 	memset(staged, 0, sizeof(staged));
+@@ -1223,7 +1279,7 @@
+ bool
+ hakios_bb_efs_ready(void)
+ {
+-	return EFS_ATOMIC_LOAD_BOOL(&g_efs_ready);
++	return EFS_ATOMIC_LOAD_BOOL(&g_efs_ready) && !hakios_bb_efs_tamper_latched();
+ }
+ 
+ uint64_t
+@@ -1258,7 +1314,7 @@
+ 	}
+ 
+ 	EFS_LOCK();
+-	if (!EFS_ATOMIC_LOAD_BOOL(&g_efs_ready) || g_efs_parts[p].ram == NULL ||
++	if (!hakios_bb_efs_ready() || g_efs_parts[p].ram == NULL ||
+ 	    off > g_efs_parts[p].size || (uint64_t)len > g_efs_parts[p].size - off) {
+ 		EFS_UNLOCK();
+ 		return ENXIO;
+@@ -1298,7 +1354,7 @@
+ 
+ 	/* Strictly RAM shadow only -- NEVER writes to UFS / LUN 5. */
+ 	EFS_LOCK();
+-	if (!EFS_ATOMIC_LOAD_BOOL(&g_efs_ready) || g_efs_parts[p].ram == NULL ||
++	if (!hakios_bb_efs_ready() || g_efs_parts[p].ram == NULL ||
+ 	    off > g_efs_parts[p].size || (uint64_t)len > g_efs_parts[p].size - off) {
+ 		EFS_UNLOCK();
+ 		return ENXIO;
+@@ -1340,7 +1396,7 @@
+ 	}
+ 
+ 	EFS_LOCK();
+-	if (!EFS_ATOMIC_LOAD_BOOL(&g_efs_ready) || g_efs_parts[p].ram == NULL) {
++	if (!hakios_bb_efs_ready() || g_efs_parts[p].ram == NULL) {
+ 		EFS_UNLOCK();
+ 		EFS_ATOMIC_INC(&g_efs_iovec_rejected);
+ 		return ENXIO;
+@@ -1396,7 +1452,7 @@
+ 
+ 	/* Strictly RAM shadow only, all-or-nothing under EFS_LOCK (zero torn writes). */
+ 	EFS_LOCK();
+-	if (!EFS_ATOMIC_LOAD_BOOL(&g_efs_ready) || g_efs_parts[p].ram == NULL) {
++	if (!hakios_bb_efs_ready() || g_efs_parts[p].ram == NULL) {
+ 		EFS_UNLOCK();
+ 		EFS_ATOMIC_INC(&g_efs_iovec_rejected);
+ 		return ENXIO;
+@@ -1729,7 +1785,7 @@
+ 	}
+ 	EFS_LOCK();
+ 	out->enabled = g_efs_enabled_u32;
+-	out->ready = EFS_ATOMIC_LOAD_BOOL(&g_efs_ready) ? 1u : 0u;
++	out->ready = hakios_bb_efs_ready() ? 1u : 0u;
+ 	out->epoch = EFS_ATOMIC_LOAD_U32(&g_efs_epoch);
+ 	out->dirty_mask = efs_recompute_dirty_mask_locked();
+ 	out->tamper_latched = EFS_ATOMIC_LOAD_U32(&g_efs_tamper_latched);

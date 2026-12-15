@@ -1,0 +1,13 @@
+--- 
++++ 
+@@ -148,8 +148,8 @@
+     assert "hakios_cpu_idle_set_boot_boost(" in cpu_s
+ 
+     # hakios_cpu_idle.c exact v54 call signatures preserved
+-    assert "hakios_should_override_idle_hint_v54(hint_cpu, idle_map, pmask, pri, mode, dark, touch)" in idle_s
+-    assert "hakios_pick_idle_cpu_v54(idle_map, pmask, pri, mode, rr_cursor, dark, touch)" in idle_s
++    assert "hakios_should_override_idle_hint_w46(hint_cpu, idle_map, pmask, pri, mode, dark, touch, cburst)" in idle_s
++    assert "hakios_pick_idle_cpu_w46(idle_map, pmask, pri, mode, rr_cursor, dark, touch, cburst)" in idle_s
+     assert "void hakios_cpu_idle_set_boot_boost(bool active);" in idle_s
+ 
+     # psci_smp.c 0 new boot-args & strict Dekker Core-0 ordering preserved

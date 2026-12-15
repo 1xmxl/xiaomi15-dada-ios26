@@ -1,0 +1,57 @@
+--- a/src/freedreno/vulkan/tu_knl_darwin_redwood.h
++++ b/src/freedreno/vulkan/tu_knl_darwin_redwood.h
+@@ -299,13 +299,32 @@
+    pthread_mutex_unlock(&lock);
+ }
+ 
++static inline kern_return_t
++rw_wait80(const void *in)
++{
++      const NativeAdrenoAbiWaitFence *w = (const NativeAdrenoAbiWaitFence *)in;
++      /* The kernel's clock is mach_absolute_time's (CLOCK_UPTIME_RAW), not CLOCK_MONOTONIC: on dada the two are ~52 s apart, and a
++       * CLOCK_MONOTONIC deadline was always in the kernel's past (g2vk2: "until 28.278769 s, asked for at 80.051689 s: over before it
++       * began"), so every wait returned at once and Turnip spun. */
++      uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++      uint64_t deadline = w->timeout_ns > UINT64_MAX - now ? UINT64_MAX / 2 : now + w->timeout_ns;
++      struct drm_msm_wait_fence req = {.fence = (uint32_t)w->fence, .queueid = rw.queue};
++      req.timeout.tv_sec = (int64_t)(deadline / 1000000000ull);
++      req.timeout.tv_nsec = (int64_t)(deadline % 1000000000ull);
++      return rw_raw(RW_SEL(DRM_MSM_WAIT_FENCE), &req, sizeof(req));
++}
++
+ static kern_return_t
+ rw_call(uint32_t method, const void *in, size_t in_size, void *out, size_t out_size)
+ {
+-   uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+-   kern_return_t kr = rw_call_inner(method, in, in_size, out, out_size);
+-   if (method != NativeAdrenoMethodWaitFence)
++   kern_return_t kr;
++   if (method == NativeAdrenoMethodWaitFence) {
++      kr = rw_wait80(in);
++   } else {
++      uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++      kr = rw_call_inner(method, in, in_size, out, out_size);
+       rw_time(method, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started);
++   }
+    if (method == NativeAdrenoMethodBoAlloc || method == NativeAdrenoMethodBoImport)
+       rw_census();
+    if (kr == KERN_SUCCESS || (method == NativeAdrenoMethodWaitFence && kr == kIOReturnTimeout))
+@@ -585,18 +604,6 @@
+          r->fence = req.fence;
+       return kr;
+    }
+-   case NativeAdrenoMethodWaitFence: {
+-      const NativeAdrenoAbiWaitFence *w = (const NativeAdrenoAbiWaitFence *)in;
+-      /* The kernel's clock is mach_absolute_time's (CLOCK_UPTIME_RAW), not CLOCK_MONOTONIC: on dada the two are ~52 s apart, and a
+-       * CLOCK_MONOTONIC deadline was always in the kernel's past (g2vk2: "until 28.278769 s, asked for at 80.051689 s: over before it
+-       * began"), so every wait returned at once and Turnip spun. */
+-      uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+-      uint64_t deadline = w->timeout_ns > UINT64_MAX - now ? UINT64_MAX / 2 : now + w->timeout_ns;
+-      struct drm_msm_wait_fence req = {.fence = (uint32_t)w->fence, .queueid = rw.queue};
+-      req.timeout.tv_sec = (int64_t)(deadline / 1000000000ull);
+-      req.timeout.tv_nsec = (int64_t)(deadline % 1000000000ull);
+-      return rw_raw(RW_SEL(DRM_MSM_WAIT_FENCE), &req, sizeof(req));
+-   }
+    case NativeAdrenoMethodGetTimestamp: {
+       NativeAdrenoAbiTimestamp *t = (NativeAdrenoAbiTimestamp *)out;
+       t->ticks = rw_param(MSM_PARAM_TIMESTAMP, 0);

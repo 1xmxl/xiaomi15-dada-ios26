@@ -1,0 +1,31 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -160,6 +160,8 @@
+ static TUNABLE(uint32_t, gRecMegabytes, "rec_mb", 480);
+ static TUNABLE(uint32_t, gRecRing, "rec_ring", 0);
+ static TUNABLE(uint32_t, gRecStep, "rec_step", 3);
++/* Optional minimum time between recorded composition samples. */
++static TUNABLE(uint32_t, gRecIntervalMs, "rec_interval_ms", 0);
+ static TUNABLE(uint32_t, gDiff, "fb_diff", 0);
+ /*
+  * Boot-arg fb_filter=0: the picture is scaled to the panel nearest neighbour, as it once was. The
+@@ -313,6 +315,7 @@
+ 	uint32_t        fBlendRowSize;
+ 	uint8_t *       fRecBase;
+ 	uint64_t        fRecSize, fRecUsed;
++	uint64_t        fRecLastSample;      /* nanoseconds since the first sample */
+ 	uint64_t        fFirstFrame, fRecFirst; /* when the first frame was shown, and the first recorded */
+ 	bool            fRecDone;
+ 	bool            fRecWrapped;            /* (rec_ring) the memory has been full once: frames go over the oldest */
+@@ -639,6 +642,11 @@
+ 		IOLog("MiniIOMobileFramebuffer: recording finished: %u frames, %llu MB\n", header->frames, fRecUsed >> 20);
+ 		return;
+ 	}
++	if (gRecIntervalMs != 0 && header->frames != 0 &&
++	    since_start - fRecLastSample < (uint64_t) gRecIntervalMs * NSEC_PER_MSEC) {
++		return;
++	}
++	fRecLastSample = since_start;
+ 	if (fRecUsed + frame_size > fRecSize) {
+ 		/* (rec_ring) round again: over the oldest, which is the next one */
+ 		fRecUsed = sizeof(*header);

@@ -1,0 +1,19 @@
+--- a/ir3_sched.c
++++ b/ir3_sched.c
+@@ -595,7 +595,15 @@
+       if (instr->block != src->block)
+          continue;
+ 
+-      if (is_only_nonscheduled_use(src, instr))
++      /* A repeated operand only frees its producer once. */
++      bool counted = false;
++      for (unsigned j = 0; j < n; ++j) {
++         if (ssa(instr->srcs[j]) && instr->srcs[j]->def->instr == src) {
++            counted = true;
++            break;
++         }
++      }
++      if (!counted && is_only_nonscheduled_use(src, instr))
+          freed_live += new_regs(src);
+    }
+ 

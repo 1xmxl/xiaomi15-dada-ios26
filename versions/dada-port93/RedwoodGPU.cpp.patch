@@ -1,0 +1,29 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -1907,6 +1907,7 @@
+ 	uint64_t                fBufferBytes;
+ 	uint32_t                fSubmits;
+ 	uint32_t                fStrangers;             /* requests that named a buffer the client does not have */
++	uint32_t                fProbe;
+ 	uint32_t                fLastFence;             /* this client's last submission */
+ 	bool                    fYields;                /* ... which the next waits for (gpu_fair_ms): not the window server */
+ 	struct gpu_left         fLeft[GPU_LEFT];
+@@ -1990,6 +1991,7 @@
+ 		fPid = proc_selfpid();
+ 		fClosed = false;
+ 		proc_name(fPid, name, sizeof(name));
++		fProbe = !strcmp(name,"backboardd") ? 1u : !strncmp(name,"redwood-metal-p",15) ? 2u : 0u;
+ 		fYields = strcmp(name, "backboardd") != 0;
+ 	}
+ 	IOLockLock(gGPULock);
+@@ -3345,6 +3347,10 @@
+ 			request->fence = redwood_gpu_submit(addresses, words, count);
+ 		}
+ 	}
++	if (fProbe && request->fence != 0) {
++		redwood_tl("D93 gpu_client=%u first_fence=%u\n", fProbe, request->fence);
++		fProbe = 0u;
++	}
+ 	if (gpu_log && request->fence != 0) {
+ 		/* "tl: Q FENCE at US: N buffers, B of 4 MB or more, W words of commands": what was given (tl: q: what it took) */
+ 		uint32_t big = 0, all_words = 0;

@@ -1,0 +1,22 @@
+--- a/redwood_input.c
++++ b/redwood_input.c
+@@ -232,7 +232,7 @@
+ 		printf("redwood-touch: cannot create the device\n");
+ 	}
+ 	exit_call = thread_call_allocate(exit_hold_elapsed, NULL);
+-	redwood_rpmh_init();          /* set the board layout before device threads start */
++	extern const char *hakios_soc_device(void); (void) hakios_soc_device();          /* set the board layout before device threads start */
+ 	redwood_cpufreq_init();
+ 	redwood_virtio_input_init();
+ 	redwood_goodix_init();
+@@ -272,4 +272,9 @@
+ 	redwood_adreno_init();
+ 	redwood_wifi_init();
+ 	redwood_adsp_init();
+-}
++	/* NX789J dependency port, no modem activation in the normal image. */
++	extern void hakios_nx789j_modem_init(void);
++	uint32_t mpss = 0;
++	if (PE_parse_boot_argn("mpss_probe", &mpss, sizeof(mpss)) && mpss != 0)
++		hakios_nx789j_modem_init();
++}

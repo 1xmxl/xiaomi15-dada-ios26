@@ -1,0 +1,12 @@
+--- 
++++ 
+@@ -80,7 +80,8 @@
+     cpu_s = CPU_C.read_text(encoding="utf-8")
+ 
+     # Zero new boot-args
+-    assert len(re.findall(r"\bTUNABLE\s*\(", gpu_s)) == 15
++    assert len(re.findall(r"\bTUNABLE\s*\(", gpu_s)) == 16
++    assert 'gpu_iocoher_arg, "dadagpu_iocoher", 1' in gpu_s
+     assert len(re.findall(r"\bPE_parse_boot_argn\s*\(", gpu_s)) == 4
+ 
+     # FP_ARITH=0 on all new w23e pure helpers

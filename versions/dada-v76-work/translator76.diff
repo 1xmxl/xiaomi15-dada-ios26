@@ -1,0 +1,166 @@
+--- a/gpu-rt/crates/metal2vulkan/src/memory/leaf.rs
++++ b/gpu-rt/crates/metal2vulkan/src/memory/leaf.rs
+@@ -575,6 +575,11 @@
+     fn whole(&self) -> bool {
+         false
+     }
++    /// Whether this read-only physical view accepts a naturally aligned half4.
++    /// Fixed-layout views and memory with stronger ordering keep word accesses.
++    fn direct_half4(&self) -> bool {
++        false
++    }
+     /// Load the value of type `ty` (a `u32`, a `uvecN`, or a type of their bits; at most 16
+     /// bytes, its scalars at most 4 bytes wide) at byte `at` (a multiple of 16) past the word
+     /// that holds byte `off`, the first word of a leaf at offset `off` (a multiple of 4 by its
+@@ -1313,6 +1318,24 @@
+     if native32(leaf) {
+         let ty = ops::ty(fb, leaf.form)?;
+         return mem.read_whole(fb, off, 0, ty, align);
++    }
++    // On Adreno, unpacking a uvec2 into half lanes survives NIR as shifts,
++    // conversions and moves. Read precisely the same eight bytes into a half4
++    // and use the existing widening operation. No change to access checks,
++    // arithmetic precision, memory operands, or the shape of any store.
++    if align == 8
++        && leaf.bytes == 8
++        && leaf.form.lanes == 4
++        && matches!(leaf.form.held, Held::Float(FloatFmt::Half))
++        && !leaf.chunked()
++        && mem.direct_half4()
++        && fb.module().half_controls()
++        && fb.module().allow_direct_half4
++    {
++        let ty = ops::float_ty(fb, 4, 16)?;
++        let half = mem.read_whole(fb, off, 0, ty, align)?;
++        let wide = ops::ty(fb, leaf.form)?;
++        return fb.convert(ConvOp::FConvert, half, wide);
+     }
+     let mut words = Vec::with_capacity(leaf.words() as usize);
+     for (at, n) in pieces(leaf.words()) {
+--- a/gpu-rt/crates/metal2vulkan/src/lower/access/psb.rs
++++ b/gpu-rt/crates/metal2vulkan/src/lower/access/psb.rs
+@@ -580,6 +580,13 @@
+         true
+     }
+ 
++    fn direct_half4(&self) -> bool {
++        self.reach == Reach::Direct
++            && self.read_only
++            && self.units.u16
++            && self.ops == WordOps::default()
++    }
++
+     fn read_whole(
+         &mut self,
+         fb: &mut FunctionBuilder<'_>,
+--- a/gpu-rt/crates/metal2vulkan/src/lower/access/emit.rs
++++ b/gpu-rt/crates/metal2vulkan/src/lower/access/emit.rs
+@@ -228,6 +228,10 @@
+             Mem::View(m) => m.write_unit(fb, bytes, index, value),
+             Mem::Psb(m) => m.write_unit(fb, bytes, index, value),
+         }
++    }
++
++    fn direct_half4(&self) -> bool {
++        matches!(self, Mem::Psb(m) if m.direct_half4())
+     }
+ 
+     fn whole(&self) -> bool {
+--- a/gpu-rt/crates/metal2vulkan/src/spirv/builder/module.rs
++++ b/gpu-rt/crates/metal2vulkan/src/spirv/builder/module.rs
+@@ -162,6 +162,8 @@
+     /// Whether the module computes `half` under the 16-bit float controls
+     /// ([`ModuleBuilder::half_controls`]).
+     half_controls: bool,
++    /// Opt-in from the structured compute entry, before emitting memory operations.
++    pub(crate) allow_direct_half4: bool,
+ }
+ 
+ /// How the lowering rounds an `f32` to `half` (`lower::arith::narrow`): the device's own
+--- a/gpu-rt/crates/metal2vulkan/src/lower/emit.rs
++++ b/gpu-rt/crates/metal2vulkan/src/lower/emit.rs
+@@ -1558,6 +1558,17 @@
+         crate::structurize::structurize(&view, m)
+     })?;
+     let mut mb = ModuleBuilder::new();
++    // The win on IR3 is repeated vector loads. In straight-line pack code
++    // the unpack may already fold away. Multiple loops can trigger further
++    // unrolling and increase register pressure when the body gets smaller.
++    mb.allow_direct_half4 = plan.stage == Stage::Kernel
++        && structured
++            .tree
++            .stmts()
++            .filter(|(_, stmt)| matches!(stmt, crate::structurize::tree::Stmt::Loop { .. }))
++            .take(2)
++            .count()
++            == 1;
+     let emitted = (|| -> Result<(TypedModule, Vec<Offer>, BTreeSet<SlotRef>, usize), Error> {
+         let decl = declare(&mut mb, plan)?;
+         // The builder is charged as it grows: the declarations here, the entry hooks' code
+--- a/gpu-rt/crates/metal2vulkan/src/cache/mod.rs
++++ b/gpu-rt/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2302;
++pub const SEMANTICS_VERSION: u32 = 2303;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+--- a/gpu-rt/crates/metal2vulkan/src/env_vars.rs
++++ b/gpu-rt/crates/metal2vulkan/src/env_vars.rs
+@@ -2,7 +2,7 @@
+ //!
+ //! Every supported variable has a typed accessor and a registry entry used by the `metal2vulkan`
+ //! binary's `--help`. Paths retain their raw `OsString`. Accessors read the environment when
+-//! called. No variable here changes what the library compiles.
++//! called. The PSB bounds override is cached when first read by the translator.
+ //!
+ //! The test suites read variables of their own, `METAL2VULKAN_TEST_*`, which change nothing the
+ //! library or the binary does and are not in [`REGISTRY`]. One sets a mode a reader of a run's
+@@ -22,6 +22,11 @@
+ /// Every `METAL2VULKAN_*` var, for `--help`. Order is stable so the help text is deterministic.
+ pub const REGISTRY: &[EnvVar] = &[
+     EnvVar {
++        name: "METAL2VULKAN_PSB_BOUNDS_CHECK",
++        default: "0 on iOS runtime builds, 1 elsewhere",
++        effect: "force compute buffer bounds checks (1) or trust in-bounds accesses (0)",
++    },
++    EnvVar {
+         name: "METAL2VULKAN_REPRO_DIR",
+         default: "$TMPDIR/metal2vulkan-repros",
+         effect: "base directory for FALLBACK repro bundles: the input, the device file, the \
+@@ -36,6 +41,15 @@
+                  METAL2VULKAN_SPIRV_VAL)",
+     },
+ ];
++
++/// Read the existing buffer check override. The caller caches the choice.
++pub(crate) fn psb_bounds_check() -> Option<bool> {
++    match std::env::var("METAL2VULKAN_PSB_BOUNDS_CHECK").as_deref() {
++        Ok("1") => Some(true),
++        Ok("0") => Some(false),
++        _ => None,
++    }
++}
+ 
+ /// Multi-line `--help` block listing every registry var.
+ pub fn help_text() -> String {
+--- a/gpu-rt/crates/metal2vulkan/src/lower/access/mod.rs
++++ b/gpu-rt/crates/metal2vulkan/src/lower/access/mod.rs
+@@ -1137,10 +1137,10 @@
+ /// address-folding and straight-line scheduling. Kill-switch: `METAL2VULKAN_PSB_BOUNDS_CHECK=1`.
+ pub(crate) fn unchecked_kernel_psb() -> bool {
+     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    *ENABLED.get_or_init(|| match std::env::var("METAL2VULKAN_PSB_BOUNDS_CHECK") {
+-        Ok(v) if v == "1" => false,
+-        Ok(v) if v == "0" => true,
+-        _ => cfg!(all(target_os = "ios", not(test))),
++    *ENABLED.get_or_init(|| {
++        crate::env_vars::psb_bounds_check()
++            .map(|checked| !checked)
++            .unwrap_or(cfg!(all(target_os = "ios", not(test))))
+     })
+ }
+ 

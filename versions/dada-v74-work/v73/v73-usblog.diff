@@ -1,0 +1,36 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -1484,7 +1484,7 @@
+ 	if (size == 0 || size > GPU_BUFFER_MAX) {
+ 		static uint32_t badSizeLogged;
+ 		if (badSizeLogged++ < 16) {
+-			IOLog("RedwoodGPU: pid %d gemNew rejected size %llu (max %u)\n",
++			redwood_tl("RedwoodGPU: pid %d gemNew rejected size %llu (max %u)\n",
+ 			    proc_selfpid(), (unsigned long long)size, GPU_BUFFER_MAX);
+ 		}
+ 		return kIOReturnBadArgument;
+@@ -2249,7 +2249,7 @@
+ 		}
+ 		uint64_t v73At;
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &v73At);
+-		IOLog("v73 gpu us=%llu sub=%u bo=%u cmd=%u waits=%u wait_us=%llu flush_us=%llu timeout=%u prep=%u\n",
++		redwood_tl("v73 gpu us=%llu sub=%u bo=%u cmd=%u waits=%u wait_us=%llu flush_us=%llu timeout=%u prep=%u\n",
+ 		    v73At / 1000, gGPUStat.submissions, gGPUStat.maxBO, gGPUStat.maxCmd, gGPUStat.waits,
+ 		    waiting / 1000, flushing / 1000, __atomic_exchange_n(&v73TimedOut, 0u, __ATOMIC_RELAXED),
+ 		    __atomic_exchange_n(&v73PrepBusy, 0u, __ATOMIC_RELAXED));
+@@ -2353,6 +2353,15 @@
+ 		break;
+ 	case kMsmGemNew:
+ 		ret = gemNew(&r.gemNew);
++		if (ret != kIOReturnSuccess) {
++			static uint32_t v73Failures;
++			if (__atomic_fetch_add(&v73Failures, 1u, __ATOMIC_RELAXED) < 32) {
++				uint64_t at;
++				absolutetime_to_nanoseconds(mach_absolute_time(), &at);
++				redwood_tl("v73 gemfail us=%llu pid=%d bytes=%llu ret=%#x\n",
++				    at / 1000, proc_selfpid(), (unsigned long long)r.gemNew.size, (unsigned)ret);
++			}
++		}
+ 		break;
+ 	case kMsmGemInfo:
+ 		ret = gemInfo(&r.gemInfo);

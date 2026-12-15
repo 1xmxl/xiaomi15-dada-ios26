@@ -1,0 +1,52 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -179,6 +179,7 @@
+  */
+ static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
+ static TUNABLE(uint32_t, gParallelScanout, "fb_scanout_parallel", 0);
++static TUNABLE(uint32_t, gScanoutCacheBatch, "fb_scanout_cache_batch", 0);
+ #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
+ static TUNABLE(uint32_t, gQueue, "fb_queue", 2);
+ static inline unsigned
+@@ -726,6 +727,30 @@
+ 	bool            filter, unscaled;
+ };
+ 
++static inline void
++cleanScanoutCache(uintptr_t line, uintptr_t end, bool batch)
++{
++	/* The hardware operation and coverage match the scalar loop. Leave any
++	 * partial batch, including the last aligned line, to the same tail. */
++	if (batch) {
++		while (end - line >= 8 * 64) {
++			__asm__ volatile ("dc civac, %0\n\t"
++			    "dc civac, %1\n\t"
++			    "dc civac, %2\n\t"
++			    "dc civac, %3\n\t"
++			    "dc civac, %4\n\t"
++			    "dc civac, %5\n\t"
++			    "dc civac, %6\n\t"
++			    "dc civac, %7" :: "r" (line), "r" (line + 64), "r" (line + 128), "r" (line + 192),
++			    "r" (line + 256), "r" (line + 320), "r" (line + 384), "r" (line + 448) : "memory");
++			line += 8 * 64;
++		}
++	}
++	for (; line < end; line += 64) {
++		__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
++	}
++}
++
+ void
+ IOMobileFramebuffer::drawRows(const RowJob * job, int32_t y0, int32_t y1, uint32_t * blendRow)
+ {
+@@ -741,9 +766,7 @@
+ 		const uint8_t *from = pixels + offset;
+ 
+ 		/* Scanout slices start on cache lines. Flush this slice on its copying CPU. */
+-		for (uintptr_t line = (uintptr_t)from; line < (uintptr_t)from + length; line += 64) {
+-			__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
+-		}
++		cleanScanoutCache((uintptr_t)from, (uintptr_t)from + length, gScanoutCacheBatch != 0);
+ 		__asm__ volatile ("dsb sy" ::: "memory");
+ 		memcpy(job->scanout + offset, from, length);
+ 		/* Each CPU must finish its writes to the write-combining DPU buffer. */

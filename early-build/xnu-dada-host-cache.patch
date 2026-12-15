@@ -1,0 +1,98 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -234,6 +234,7 @@
+ 
+ static IOLock * gGPULock;                       /* around everything that is the GPU's (redwood_gpu_...) */
+ static bool gGPUReported;
++static TUNABLE(uint32_t, gGPUHostReadOnlyCache, "gpu_host_ro_cache", 0);
+ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
+ /*
+  * boot-arg gpu_fair_ms=N: the GPU has one ring and no preemption, so a program that hands it frame after frame (the wallpaper's
+@@ -250,6 +251,9 @@
+ /* What the last seconds' submissions were and cost here, for the log. */
+ static struct {
+ 	uint64_t since, flushing, waiting, taking;      /* times of the processor's clock */
++	uint64_t hostTrackedBytes;
++	uint64_t hostReadOnlyBytes;
++	uint64_t hostFlushedBytes;
+ 	uint64_t flushed;                       /* bytes sent out of the cache */
+ 	uint32_t submissions, commands, buffers, surfaces, waits, over;
+ 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
+@@ -1065,7 +1069,9 @@
+ 	if (request->bytes == 0 || (request->address & 4095) != 0 || size > GPU_BUFFER_MAX || end <= start) {
+ 		return kIOReturnBadArgument;
+ 	}
+-	memory = IOMemoryDescriptor::withAddressRange(start, end - start, kIODirectionInOut, fTask);
++	const bool readOnly = gGPUHostReadOnlyCache != 0 && (request->flags & MSM_BO_GPU_READONLY) != 0;
++	memory = IOMemoryDescriptor::withAddressRange(start, end - start,
++	    readOnly ? kIODirectionOut : kIODirectionInOut, fTask);
+ 	if (memory == NULL) {
+ 		return kIOReturnNoMemory;
+ 	}
+@@ -1073,11 +1079,16 @@
+ 		memory->release();
+ 		return ret;
+ 	}
+-	IOMemoryMap * map = memory->map(kIOMapAnywhere);       /* the kernel's view, to push the program's writes out of the cache */
++	IOMemoryMap * map = memory->map(kIOMapAnywhere | (readOnly ? kIOMapReadOnly : 0));
+ 	if (map == NULL) {
+ 		memory->complete();
+ 		memory->release();
+ 		return kIOReturnVMError;
++	}
++	if (readOnly) {
++		/* The read-only import is cleaned before it is visible to the submit path. */
++		redwood_gpu_to_memory((uint8_t *) map->getVirtualAddress() + from, request->bytes);
++		redwood_gpu_to_memory(NULL, 0);
+ 	}
+ 	IOLockLock(gGPULock);
+ 	b = newBuffer(memory, from, size, GPU_BUFFER_HOST | (request->flags & MSM_BO_GPU_READONLY), &request->handle);
+@@ -1402,7 +1413,20 @@
+ 	for (uint32_t i = 0; i < request->nr_bos; i++) {
+ 		struct gpu_buffer * b = buffer(bos[i].handle);
+ 
+-		if (b == NULL || (bos[i].flags & GPU_SUBMIT_BO_TRACK)) {
++		if (b == NULL) {
++			continue;
++		}
++		const bool host = (b->flags & GPU_BUFFER_HOST) != 0;
++		const uint64_t bytes = b->flushSize ? b->flushSize : b->size;
++		if (bos[i].flags & GPU_SUBMIT_BO_TRACK) {
++			if (host) {
++				gGPUStat.hostTrackedBytes += bytes;
++			}
++			continue;
++		}
++		if (host && gGPUHostReadOnlyCache != 0 &&
++		    (b->flags & MSM_BO_GPU_READONLY) != 0) {
++			gGPUStat.hostReadOnlyBytes += bytes;
+ 			continue;
+ 		}
+ 		if (b->surface != NULL) {
+@@ -1432,8 +1456,11 @@
+ 		if (b->kernel == NULL) {
+ 			continue;               /* (a buffer of no kernel mapping: write-combined for the program, nothing cached) */
+ 		}
+-		redwood_gpu_to_memory(b->kernel, b->flushSize ? b->flushSize : b->size);
+-		gGPUStat.flushed += b->flushSize ? b->flushSize : b->size;
++		redwood_gpu_to_memory(b->kernel, bytes);
++		gGPUStat.flushed += bytes;
++		if (host) {
++			gGPUStat.hostFlushedBytes += bytes;
++		}
+ 	}
+ 	redwood_gpu_to_memory(NULL, 0);                 /* (and what was written last is in memory: a barrier) */
+ 	gGPUStat.flushing += mach_absolute_time() - began;
+@@ -1553,6 +1580,12 @@
+ 		    gGPUStat.waits, gGPUStat.waits ? waiting / NSEC_PER_USEC / gGPUStat.waits : 0, gGPUStat.over,
+ 		    gGPUStat.surfaces, gGPUStat.surfaces ? taking / NSEC_PER_USEC / gGPUStat.surfaces : 0, fBufferCount,
+ 		    fBufferBytes >> 20);
++		if (gGPUStat.hostTrackedBytes || gGPUStat.hostReadOnlyBytes || gGPUStat.hostFlushedBytes) {
++			IOLog("RedwoodGPU: host-cache/sub: rw_flushed=%llu KB ro_skipped=%llu KB track_skipped=%llu KB\n",
++			    gGPUStat.hostFlushedBytes / gGPUStat.submissions / 1024,
++			    gGPUStat.hostReadOnlyBytes / gGPUStat.submissions / 1024,
++			    gGPUStat.hostTrackedBytes / gGPUStat.submissions / 1024);
++		}
+ 		{
+ 			char by_pid[256];
+ 

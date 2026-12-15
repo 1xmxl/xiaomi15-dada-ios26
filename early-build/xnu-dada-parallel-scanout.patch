@@ -1,0 +1,133 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -178,6 +178,7 @@
+  * to 10 (the phone, 15 October; fb_threads=1 is how it was).
+  */
+ static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
++static TUNABLE(uint32_t, gParallelScanout, "fb_scanout_parallel", 0);
+ #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
+ static TUNABLE(uint32_t, gQueue, "fb_queue", 2);
+ static inline unsigned
+@@ -326,6 +327,7 @@
+ 	void reportFrameTimes(void);
+ 	void drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
+ 	void drawRows(const struct RowJob * job, int32_t y0, int32_t y1, uint32_t * blendRow);
++	bool runRows(const struct RowJob &job);
+ 	static void helperMain(void * self, wait_result_t result);
+ 	/* the scaling shared out (fb_threads): fThreads drawers, the presenter and fThreads - 1 helpers */
+ 	unsigned        fThreads;
+@@ -342,5 +344,6 @@
+ 	bool            fScan;
+ 	uint32_t        fScanShown, fScanCopied;
++	uint32_t        fScanParallel;
+ 	uint64_t        fScanCopying;
+ 	bool scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
+ };
+@@ -716,6 +719,7 @@
+  * out between N of them, each with rows of its own and a row of blending of its own.
+  */
+ struct RowJob {
++	uint8_t *      scanout;
+ 	const uint8_t * pixels;
+ 	uint32_t        stride;
+ 	int32_t         sx, sy, sw, sh, px0, py0, px1, py1, cx0, cx1;
+@@ -730,6 +734,22 @@
+ 	int32_t sx = job->sx, sy = job->sy, sw = job->sw, sh = job->sh;
+ 	int32_t px0 = job->px0, py0 = job->py0, px1 = job->px1, py1 = job->py1, cx0 = job->cx0, cx1 = job->cx1;
+ 	bool filter = job->filter;
++
++	if (job->scanout != NULL) {
++		const size_t offset = (size_t)y0 * stride;
++		const size_t length = (size_t)(y1 - y0) * stride;
++		const uint8_t *from = pixels + offset;
++
++		/* Scanout slices start on cache lines. Flush this slice on its copying CPU. */
++		for (uintptr_t line = (uintptr_t)from; line < (uintptr_t)from + length; line += 64) {
++			__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
++		}
++		__asm__ volatile ("dsb sy" ::: "memory");
++		memcpy(job->scanout + offset, from, length);
++		/* Each CPU must finish its writes to the write-combining DPU buffer. */
++		__asm__ volatile ("dsb sy" ::: "memory");
++		return;
++	}
+ 
+ 	for (int32_t y = y0; y < y1; y++) {
+ 		const uint32_t * from;
+@@ -909,6 +929,7 @@
+ 			fColumn[x] = (uint32_t) (sx + (int64_t) (x - px0) * sw / (px1 - px0));
+ 		}
+ 	}
++	job.scanout = NULL;
+ 	job.pixels = s->pixels();
+ 	job.stride = s->info.bytesPerRow;
+ 	job.sx = sx;
+@@ -923,12 +944,26 @@
+ 	job.cx1 = cx1;
+ 	job.filter = filter;
+ 	job.unscaled = px1 - px0 == sw && py1 - py0 == sh && px0 >= 0 && (uint32_t) px1 <= fPanelWidth;
+-	if (fThreads <= 1 || fDiff || fHelpersStarted + 1 < fThreads) {
++	runRows(job);
++}
++
++bool
++IOMobileFramebuffer::runRows(const RowJob &job)
++{
++	const int32_t py0 = job.py0, py1 = job.py1;
++
++	if (fThreads <= 1 || fDiff) {
+ 		drawRows(&job, py0, py1, fBlendRow);
+-		return;
++		return false;
+ 	}
+-	/* shared out: the helpers take their rows, this thread the first share, then waits for them */
++
++	/* The helpers read a stack job only until all their slices have completed. */
+ 	IOLockLock(fHelperLock);
++	if (fHelpersStarted + 1 < fThreads) {
++		IOLockUnlock(fHelperLock);
++		drawRows(&job, py0, py1, fBlendRow);
++		return false;
++	}
+ 	fHelperJob = &job;
+ 	fHelpersBusy = fThreads - 1;
+ 	fHelperGeneration++;
+@@ -939,6 +974,8 @@
+ 	while (fHelpersBusy != 0) {
+ 		IOLockSleep(fHelperLock, &fHelpersBusy, THREAD_UNINT);
+ 	}
++	fHelperJob = NULL;
+ 	IOLockUnlock(fHelperLock);
++	return true;
+ }
+ 
+@@ -1072,11 +1109,24 @@
+ 	 * from before -- the zeros it was made with, or the last frame copied out of it -- and a copy would read those:
+ 	 * black or stale blocks that come and go as the lines do. Out of the cache first (clean and invalidate).
+ 	 */
+-	for (uintptr_t line = (uintptr_t) s->pixels() & ~(uintptr_t) 63; line < (uintptr_t) s->pixels() + bytes; line += 64) {
+-		__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
+-	}
+-	__asm__ volatile ("dsb sy" ::: "memory");
+-	memcpy(buffer, s->pixels(), bytes);
++	if (gParallelScanout && fThreads > 1 && (s->info.bytesPerRow & 63) == 0 &&
++	    ((uintptr_t)s->pixels() & 63) == 0) {
++		RowJob job = {};
++		job.scanout = buffer;
++		job.pixels = s->pixels();
++		job.stride = s->info.bytesPerRow;
++		job.py1 = (int32_t)s->info.height;
++		if (runRows(job) && ++fScanParallel % 600 == 1) {
++			IOLog("MiniIOMobileFramebuffer: %u parallel display copies (%u workers)\n", fScanParallel, fThreads);
++		}
++	} else {
++		for (uintptr_t line = (uintptr_t) s->pixels() & ~(uintptr_t) 63;
++		    line < (uintptr_t) s->pixels() + bytes; line += 64) {
++			__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
++		}
++		__asm__ volatile ("dsb sy" ::: "memory");
++		memcpy(buffer, s->pixels(), bytes);
++	}
+ 	fScanCopying += mach_absolute_time() - began;
+ 	if (!hakios_dada_scanout_show(s->info.bytesPerRow, s->info.width, s->info.height)) {
+ 		return false;

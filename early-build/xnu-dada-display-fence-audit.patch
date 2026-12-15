@@ -1,0 +1,79 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -334,19 +334,36 @@
+ bool
+ MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
+ {
+-	uint32_t fence = surface->drawn;
++	if (gGPULock == NULL) {
++		return true;
++	}
+ 	bool done = true;
+-
+-	if (fence != 0 && gGPULock != NULL) {
+-		IOLockLock(gGPULock);
+-		if (redwood_gpu_ready() && dada_gpu_rings()) {
+-			/* (each ring's last that named it: a widget's drawing on ring 1 may still go on after backboardd's on ring 0) */
+-			done = gpuWaitList(surface->drawnOn, 2, milliseconds);
+-		} else {
+-			done = !redwood_gpu_ready() || gpuWait(fence, milliseconds);
+-		}
+-		IOLockUnlock(gGPULock);
+-	}
++	IOLockLock(gGPULock);
++	if (redwood_gpu_ready() && surface->drawn != 0) {
++		const bool rings = dada_gpu_rings();
++		const uint64_t began = mach_absolute_time();
++		uint64_t remaining = milliseconds;
++
++		for (;;) {
++			/* gpuWait drops the lock. Take a snapshot, then check for submissions made during the wait. */
++			const uint32_t latest = surface->drawn;
++			const uint32_t fences[2] = { surface->drawnOn[0], surface->drawnOn[1] };
++			done = rings ? gpuWaitList(fences, 2, remaining) : gpuWait(latest, remaining);
++			if (!done || (latest == surface->drawn &&
++			    (!rings || (fences[0] == surface->drawnOn[0] && fences[1] == surface->drawnOn[1])))) {
++				break;
++			}
++			uint64_t elapsed;
++			absolutetime_to_nanoseconds(mach_absolute_time() - began, &elapsed);
++			uint64_t used = elapsed / NSEC_PER_MSEC;
++			if (used >= milliseconds) {
++				done = false;
++				break;
++			}
++			remaining = milliseconds - used;
++		}
++	}
++	IOLockUnlock(gGPULock);
+ 	return done;
+ }
+ 
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -294,6 +294,7 @@
+ 		uint32_t sid, drawn;
+ 	}               fShown[SHOWN_SLOTS];    /* show(): the GPU submission each surface was last shown after */
+ 	unsigned        fShownNext;
++	uint32_t        fStatDirectScanout;
+ 	uint32_t        fStatStale, fStatStaleShown; /* swaps of a surface not drawn again since shown; still not after SWAP_NEW_MS */
+ 	/* how the display is doing: frames and time spent drawing them here since fStatSince */
+ 	uint32_t        fStatFrames;
+@@ -1282,6 +1283,7 @@
+ 		record(recorded);
+ 	}
+ 	fSwapsShown++;
++	fStatDirectScanout += scanned;
+ 	if (gTouchLat) {
+ 		redwood_tl("tl: v %u ready %llu shown %llu done %llu\n", swapWord(swap, SWAP_ID), micros(ready), micros(shown),
+ 		    micros(drawn));
+@@ -1315,6 +1317,9 @@
+ 		    fStatHeld, fStatLost, fStatSwapsLate);
+ 		IOLog("MiniIOMobileFramebuffer: %u swaps came before the GPU work of their surface, %u of them shown without it\n",
+ 		    fStatStale, fStatStaleShown);
++		IOLog("MiniIOMobileFramebuffer: scanout copied-to-dpu=%u legacy=%u of %u frames\n",
++		    fStatDirectScanout, fStatFrames - fStatDirectScanout, fStatFrames);
++		fStatDirectScanout = 0;
+ 		if (surfaces[0] != NULL) {
+ 			IOLog("MiniIOMobileFramebuffer: the last swap's surface %u: its last GPU submission %u (0: none ever named it)\n",
+ 			    surfaces[0]->sid, surfaces[0]->drawn);

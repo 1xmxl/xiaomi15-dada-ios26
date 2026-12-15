@@ -1,0 +1,63 @@
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1961,6 +1961,18 @@
+ 
+ /** RP-level CS emissions **/
+ 
++bool
++tu_autotune::profile_gmem_binning(rp_ctx_t rp_ctx)
++{
++   static const bool enabled = [] {
++      const char *option = os_get_option("TU_AUTOTUNE_PROFILE_GMEM_BINNING");
++      return option && std::string_view(option) == "1";
++   }();
++   return enabled && rp_ctx &&
++          rp_ctx->config.test(metric_flag::TS) &&
++          !rp_ctx->config.test(metric_flag::SAMPLES);
++}
++
+ void
+ tu_autotune::begin_renderpass(
+    struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_t rp_ctx, bool sysmem, uint32_t tile_count)
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -329,6 +329,8 @@
+ 
+    void end_renderpass(struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_t rp_ctx);
+ 
++   static bool profile_gmem_binning(rp_ctx_t rp_ctx);
++
+    void begin_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_t rp_ctx, uint32_t tile_idx);
+ 
+    void end_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_t rp_ctx, uint32_t tile_idx);
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3516,6 +3516,14 @@
+    if (!use_cb)
+       tu_trace_start_render_pass(cmd);
+ 
++   uint32_t tile_count = vsc->tile_count.width * vsc->tile_count.height;
++   /* Count serial binning in the GMEM timing used to choose the next pass.
++    * Leave sample queries and concurrent binning at their original boundaries. */
++   bool measure_binning = CHIP >= A8XX && use_binning && !use_cb &&
++                          tu_autotune::profile_gmem_binning(rp_ctx);
++   if (measure_binning)
++      cmd->device->autotune->begin_renderpass(cmd, cs, rp_ctx, false, tile_count);
++
+    tu_lrz_tiling_begin<CHIP>(cmd, cs);
+ 
+    /* tu_lrz_tiling_begin() can accumulate additional flushes. If that happens
+@@ -3673,8 +3681,8 @@
+    if (use_cb)
+       tu_trace_start_render_pass(cmd);
+ 
+-   uint32_t tile_count = vsc->tile_count.width * vsc->tile_count.height;
+-   cmd->device->autotune->begin_renderpass(cmd, cs, rp_ctx, false, tile_count);
++   if (!measure_binning)
++      cmd->device->autotune->begin_renderpass(cmd, cs, rp_ctx, false, tile_count);
+ 
+    tu_cs_sanity_check(cs);
+ }

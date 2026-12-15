@@ -1,0 +1,100 @@
+--- a/HakiosBaseband.cpp
++++ b/HakiosBaseband.cpp
+@@ -975,6 +975,12 @@
+ 
+ 	/* Rate-limited first-connect / uncapped QMUX diagnostic counters (zero PII) */
+ 	uint32_t                      client_opens;
++	uint32_t                      d97d_hellos;
++	uint32_t                      d97d_reopens;
++	uint32_t                      d97d_reads;
++	uint32_t                      d97d_pops;
++	uint32_t                      d97d_writes;
++	uint32_t                      d97d_success_mask;
+ 	uint32_t                      log_bb_uc;
+ 	uint32_t                      log_bb_ident;
+ 	uint32_t                      log_ctrl_uc;
+@@ -1268,6 +1274,7 @@
+ 				    ch->reads_waiting * sizeof(ch->reads[0]));
+ 			}
+ 			frame = bb_ch_pop_locked(c);
++			if (c == HAKIOS_BB_CH_SAHARA && frame.data) g_bb->d97d_pops++;
+ 			found = true;
+ 		}
+ 		IOLockUnlock(g_bb->lock);
+@@ -2264,6 +2271,7 @@
+ 		waited = IOLockSleepDeadline(g_bb->lock, ch, deadline, THREAD_INTERRUPTIBLE);
+ 	}
+ 	bb_frame frame = bb_ch_pop_locked(fChannel);
++	if (fChannel == HAKIOS_BB_CH_SAHARA && frame.data) g_bb->d97d_pops++;
+ 	IOLockUnlock(g_bb->lock);
+ 
+ 	if (frame.data == nullptr) {
+@@ -2342,6 +2350,15 @@
+ 	return kIOReturnBadArgument;
+ }
+ 
++/* A new SAHARA owner cannot consume a HELLO already read by its predecessor.
++ * Only restart the unfinished first handshake, never an active transfer. */
++static inline bool
++d97d_retry_hello(bool fresh, bool ready, int32_t stage, unsigned phase)
++{
++	return fresh && !ready && stage == HAKIOS_BB_EXEC_SBL &&
++	    phase == HAKIOS_BB_SAHARA_WAIT_HELLO_RESP;
++}
++
+ IOReturn
+ AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+     IOExternalMethodDispatch * /*dispatch*/, OSObject * /*target*/, void * /*reference*/)
+@@ -2362,11 +2379,19 @@
+ 		IOLockLock(g_bb->lock);
+ 		bb_channel_queue *ch = &g_bb->ch[fChannel];
+ 		if (ch->owner == nullptr || ch->owner == this) {
++			bool retry = d97d_retry_hello(ch->owner == nullptr, g_bb->modem_ready,
++			    g_bb->bootstage, (unsigned)g_bb->sahara.phase);
+ 			ch->owner = this;
++			if (fChannel < 32U) g_bb->d97d_success_mask |= 1U << fChannel;
+ 			ch->opens++;
+ 			ok = true;
+ 			if (fChannel == (uint32_t)HAKIOS_BB_CH_SAHARA && !g_bb->fake_boot &&
+-			    (g_bb->pbl_image_sent || g_bb->sahara.phase == HAKIOS_BB_SAHARA_IDLE)) {
++			    (g_bb->pbl_image_sent || g_bb->sahara.phase == HAKIOS_BB_SAHARA_IDLE || retry)) {
++				if (retry && !g_bb->pbl_image_sent) {
++					g_bb->d97d_reopens++;
++					hakios_bb_sahara_init(&g_bb->sahara, g_bb->sahara.image_id);
++				}
++				g_bb->d97d_hellos++;
+ 				g_bb->pbl_image_sent = false;
+ 				bb_ch_flush_locked(HAKIOS_BB_CH_SAHARA);
+ 				hakios_bb_sahara_start(&g_bb->sahara, &sahara_out);
+@@ -2407,9 +2432,13 @@
+ 		return kIOReturnSuccess;
+ 
+ 	case 2U: /* write */
++		if (fChannel == HAKIOS_BB_CH_SAHARA)
++			(void)__atomic_fetch_add(&g_bb->d97d_writes, 1U, __ATOMIC_RELAXED);
+ 		return handleWrite(args);
+ 
+ 	case 3U: /* read */
++		if (fChannel == HAKIOS_BB_CH_SAHARA)
++			(void)__atomic_fetch_add(&g_bb->d97d_reads, 1U, __ATOMIC_RELAXED);
+ 		return handleRead(args);
+ 
+ 	case 4U: { /* sendImage (PBL BHI): consume image bytes cleanly */
+@@ -3790,7 +3819,17 @@
+ 	IOLockLock(g_bb->lock);
+ 	unsigned image = g_bb->pbl_image_sent ? 1U : 0U;
+ 	unsigned sahara = (unsigned)g_bb->sahara.phase;
++	const bb_channel_queue *q = &g_bb->ch[HAKIOS_BB_CH_SAHARA];
++	unsigned opened = g_bb->d97d_success_mask, opens = q->opens, pending = q->count;
++	unsigned incoming = q->frames_in, outgoing = q->frames_out, dropped = q->frames_dropped;
++	unsigned hellos = g_bb->d97d_hellos, retries = g_bb->d97d_reopens, pops = g_bb->d97d_pops;
++	unsigned last = g_bb->sahara.last_cmd, owned = q->owner ? 1U : 0U;
+ 	IOLockUnlock(g_bb->lock);
++	snprintf(line, sizeof(line), "D97d sahara phase=%u opened=%x opens=%u owner=%u hello=%u retries=%u reads=%u pops=%u writes=%u in=%u out=%u queued=%u dropped=%u last=%u\n",
++	    phase, opened, opens, owned, hellos, retries,
++	    __atomic_load_n(&g_bb->d97d_reads, __ATOMIC_RELAXED), pops,
++	    __atomic_load_n(&g_bb->d97d_writes, __ATOMIC_RELAXED), incoming, outgoing, pending, dropped, last);
++	loader_log_line(line);
+ 	snprintf(line, sizeof(line), "D96j local phase=%u %s\n", phase, stats);
+ 	loader_log_line(line);
+ 	snprintf(line, sizeof(line), "D96j opens phase=%u bb=%u fail=%u ctrl=%u open=%u ifaces=%x channels=%x resets=%u image=%u sahara=%u\n",

@@ -1,0 +1,160 @@
+--- a/HakiosBaseband.cpp
++++ b/HakiosBaseband.cpp
+@@ -981,6 +981,7 @@
+ 	uint32_t                      d97d_pops;
+ 	uint32_t                      d97d_writes;
+ 	uint32_t                      d97d_success_mask;
++	uint32_t                      d97f_remaining, d97f_requests, d97f_chunks, d97f_done, d97f_error;
+ 	bool                          d97e_registered;
+ 	uint32_t                      d97e_starts[3];
+ 	uint32_t                      d97e_errors, d97e_sent, d97e_sync;
+@@ -1596,6 +1597,87 @@
+ 	}
+ }
+ 
++/* K90 23G90 boot exchange. Consume only the requested RAM chunk and never
++ * persist it or pass its contents to the physical modem. Lock held. */
++static void
++d97f_store32(uint8_t *p, uint32_t x)
++{
++	for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(x >> (8U * i));
++}
++
++static void
++d97f_start(hakios_bb_runtime *rt, struct hakios_bb_sahara_out *out)
++{
++	rt->d97f_remaining = 0;
++	hakios_bb_sahara_start(&rt->sahara, out);
++	if (out->count == 1 && out->len[0] == 48)
++		d97f_store32(out->pkt[0] + 16, 0U);
++}
++
++static void
++d97f_abandon(hakios_bb_runtime *rt)
++{
++	if (!rt->d97f_remaining) return;
++	rt->d97f_remaining = 0;
++	rt->d97f_error++;
++	hakios_bb_sahara_init(&rt->sahara, rt->sahara.image_id);
++}
++
++static void
++d97f_receive(hakios_bb_runtime *rt, const uint8_t *data, uint32_t len,
++    struct hakios_bb_sahara_out *out)
++{
++	struct hakios_bb_sahara_state *st = &rt->sahara;
++	out->count = 0;
++	if (rt->d97f_remaining) {
++		if (!data || !len || len > rt->d97f_remaining ||
++		    st->phase != HAKIOS_BB_SAHARA_WAIT_HELLO_RESP) {
++			rt->d97f_remaining = 0;
++			st->phase = HAKIOS_BB_SAHARA_FAILED;
++			rt->d97f_error++;
++			return;
++		}
++		rt->d97f_remaining -= len;
++		if (rt->d97f_remaining) return;
++		uint8_t *p = out->pkt[0];
++		d97f_store32(p, HAKIOS_BB_SAHARA_CMD_END_IMAGE_TX);
++		d97f_store32(p + 4, 16U);
++		d97f_store32(p + 8, st->image_id);
++		d97f_store32(p + 12, 0U);
++		out->len[0] = 16U;
++		out->count = 1;
++		st->phase = HAKIOS_BB_SAHARA_WAIT_DONE;
++		rt->d97f_chunks++;
++		return;
++	}
++	const unsigned before = (unsigned)st->phase;
++	if (!data || len < 8U || data[6] || data[7] || ((uint32_t)data[4] | ((uint32_t)data[5] << 8)) != len ||
++	    (before == HAKIOS_BB_SAHARA_WAIT_DONE && data[0] == HAKIOS_BB_SAHARA_CMD_DONE && len != 8U)) {
++		st->phase = HAKIOS_BB_SAHARA_FAILED;
++		rt->d97f_error++;
++		return;
++	}
++	(void)hakios_bb_sahara_rx(st, data, len, out);
++	if (st->phase == HAKIOS_BB_SAHARA_FAILED) rt->d97f_error++;
++	if (before == HAKIOS_BB_SAHARA_WAIT_HELLO_RESP &&
++	    st->phase == HAKIOS_BB_SAHARA_WAIT_DONE &&
++	    st->host_mode == HAKIOS_BB_SAHARA_MODE_IMG_PENDING) {
++		uint8_t *p = out->pkt[0];
++		d97f_store32(p, HAKIOS_BB_SAHARA_CMD_READ_DATA);
++		d97f_store32(p + 4, 20U);
++		d97f_store32(p + 8, st->image_id);
++		d97f_store32(p + 12, 0U);
++		d97f_store32(p + 16, 4096U);
++		out->len[0] = 20U;
++		out->count = 1;
++		st->phase = HAKIOS_BB_SAHARA_WAIT_HELLO_RESP;
++		rt->d97f_remaining = 4096U;
++		rt->d97f_requests++;
++	}
++	if (before == HAKIOS_BB_SAHARA_WAIT_DONE && st->phase == HAKIOS_BB_SAHARA_FINISHED)
++		rt->d97f_done++;
++}
++
+ /* ---- Host channel write dispatcher (D2-5: runs unlocked; all IOMallocData outside g_bb->lock) ---- */
+ 
+ static IOReturn
+@@ -1736,7 +1818,7 @@
+ 		IOLockLock(g_bb->lock);
+ 		g_bb->ch[ch_idx].frames_in++;
+ 		int32_t prev_stage = g_bb->sahara.bootstage;
+-		(void)hakios_bb_sahara_rx(&g_bb->sahara, data, len, &sahara_out);
++		d97f_receive(g_bb, data, len, &sahara_out);
+ 		if (!g_bb->fake_boot && g_bb->sahara.bootstage != prev_stage) {
+ 			g_bb->bootstage = g_bb->sahara.bootstage;
+ 			out->new_stage = g_bb->bootstage;
+@@ -1816,6 +1898,7 @@
+ 		g_bb->appender.pdp_blocked_mask = 0U;
+ 		if (!g_bb->fake_boot) {
+ 			g_bb->pbl_image_sent = false;
++			g_bb->d97f_remaining = 0;
+ 			hakios_bb_sahara_init(&g_bb->sahara, 0x15U);
+ 			bb_ch_flush_locked(HAKIOS_BB_CH_SAHARA);
+ 			if (g_bb->bootstage != HAKIOS_BB_EXEC_PBL) {
+@@ -2152,6 +2235,7 @@
+ 	IOLockLock(g_bb->lock);
+ 	if (g_bb->ch[fChannel].owner == this) {
+ 		if (fChannel == HAKIOS_BB_CH_SAHARA) {
++			d97f_abandon(g_bb);
+ 			if (bb_now_ms() - g_bb->d97e_open_ms >= 4900U) g_bb->d97e_slow_close++;
+ 			else g_bb->d97e_early_close++;
+ 		}
+@@ -2415,7 +2499,7 @@
+ 		IOLockLock(g_bb->lock);
+ 		bb_channel_queue *ch = &g_bb->ch[fChannel];
+ 		if (ch->owner == nullptr || ch->owner == this) {
+-			bool retry = d97d_retry_hello(ch->owner == nullptr, g_bb->modem_ready,
++			bool retry = !g_bb->d97f_remaining && d97d_retry_hello(ch->owner == nullptr, g_bb->modem_ready,
+ 			    g_bb->bootstage, (unsigned)g_bb->sahara.phase);
+ 			if (!ch->owner && fChannel == HAKIOS_BB_CH_SAHARA)
+ 				g_bb->d97e_open_ms = bb_now_ms();
+@@ -2432,7 +2516,7 @@
+ 				g_bb->d97d_hellos++;
+ 				g_bb->pbl_image_sent = false;
+ 				bb_ch_flush_locked(HAKIOS_BB_CH_SAHARA);
+-				hakios_bb_sahara_start(&g_bb->sahara, &sahara_out);
++				d97f_start(g_bb, &sahara_out);
+ 				if (g_bb->bootstage != g_bb->sahara.bootstage) {
+ 					g_bb->bootstage = g_bb->sahara.bootstage;
+ 					new_stage = g_bb->bootstage;
+@@ -3880,6 +3964,8 @@
+ 	unsigned image = g_bb->pbl_image_sent ? 1U : 0U;
+ 	unsigned sahara = (unsigned)g_bb->sahara.phase;
+ 	const bb_channel_queue *q = &g_bb->ch[HAKIOS_BB_CH_SAHARA];
++	unsigned requests = g_bb->d97f_requests, left = g_bb->d97f_remaining;
++	unsigned chunks = g_bb->d97f_chunks, done = g_bb->d97f_done, errors = g_bb->d97f_error;
+ 	unsigned slow = g_bb->d97e_slow_close, early = g_bb->d97e_early_close;
+ 	unsigned visible = g_bb->d97e_registered ? 1U : 0U;
+ 	unsigned opened = g_bb->d97d_success_mask, opens = q->opens, pending = q->count;
+@@ -3887,6 +3973,9 @@
+ 	unsigned hellos = g_bb->d97d_hellos, retries = g_bb->d97d_reopens, pops = g_bb->d97d_pops;
+ 	unsigned last = g_bb->sahara.last_cmd, owned = q->owner ? 1U : 0U;
+ 	IOLockUnlock(g_bb->lock);
++	snprintf(line, sizeof(line), "D97f exchange phase=%u requests=%u left=%u chunks=%u done=%u errors=%u\n",
++	    phase, requests, left, chunks, done, errors);
++	loader_log_line(line);
+ 	snprintf(line, sizeof(line), "D97e transport phase=%u visible=%u in=%u out=%u other=%u sync=%u sent=%u failed=%u short=%u long=%u\n",
+ 	    phase, visible, __atomic_load_n(&g_bb->d97e_starts[0], __ATOMIC_RELAXED),
+ 	    __atomic_load_n(&g_bb->d97e_starts[1], __ATOMIC_RELAXED),

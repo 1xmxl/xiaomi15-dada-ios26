@@ -1,0 +1,30 @@
+from pathlib import Path as P
+p=P('gpu-bridge/frontend/NativeMetalPipelines.rs')
+s=p.read_text()
+P('g39_test.rs').write_text(s[s.index('fn parse_native_tew'):s.index('fn compute_reported_execution_width')]+s[s.index('#[cfg(test)] mod g39_tests'):])
+q=P('F:/dada-port84')
+s=(q/'build84.py').read_text().replace('port84-','port85-').replace("+'84-kernel'","+'85-kernel'")
+s=s.replace('(w/hdr).write_text(hh)',"""assert 'H -34 V 140 H 34' in (w/'config.xml').read_text()
+# Align the lower edge to the bottom of the 140px cutout reservation. Keep the 2622 layout intact.
+hh=hh.replace('s->island = fb_island_capsule_of','const int32_t top = H == 2670u ? 140 - FB_ISLAND_HEIGHT : FB_ISLAND_TOP;\\n\\ts->island = fb_island_capsule_of').replace('(int64_t) FB_ISLAND_TOP *','(int64_t) top *').replace('(FB_ISLAND_TOP + FB_ISLAND_HEIGHT)','(top + FB_ISLAND_HEIGHT)')
+(w/hdr).write_text(hh)""")
+s=s.replace('diff(fb,f0,f)',"""assert f==(root/'dada-port84'/fb).read_text()
+(w/'v84.cpp').write_text(f)
+f=sp.check_output(['patch','--batch','-l','--fuzz=0','-o','-','-s','v84.cpp','retire.diff'],text=True)
+diff(fb,f0,f)""")
+s=s.replace('def link(target,added):',"""for name in ['machine_cpuid','cpuid']:
+ source='osfmk/arm/'+name+'.c'
+ code=(w/source).read_text()
+ if name=='cpuid':
+  code=code.replace('static SECURITY_READ_ONLY_LATE(arm_cpu_info_t) cpuid_cpu_info;', '#define ID_AA64MMFR2_EL1_CCIDX_MASK (0xfull << 20)\\nstatic SECURITY_READ_ONLY_LATE(arm_cpu_info_t) cpuid_cpu_info;')
+ std.append(Path(cc(('osfmk/DEVELOPMENT/'+name+'.o',source,code,['-I',str(w/'osfmk')]))[1]))
+def link(target,added):""")
+P('build85.py').write_text(s)
+p=P('retire.diff')
+s=p.read_text().replace('@@ -1403,9 +1418,7 @@','@@ -1403,8 +1418,6 @@')
+i=s.index('@@ -1403');j=s.index('@@ -1416')
+p.write_text(s[:i]+s[i:j].rsplit('\n',2)[0]+'\n'+s[j:])
+P('mask85.c').write_text((q/'mask84.c').read_text().replace('y==42','y==30'))
+s=(q/'pack84.py').read_text().replace('84','85').replace('len(files)==854','len(files)==844')
+s=s.replace('de6d54e9fad93f0db206e6ed40731727',P('runtime-id.txt').read_text().strip())
+P('pack85.py').write_text(s)

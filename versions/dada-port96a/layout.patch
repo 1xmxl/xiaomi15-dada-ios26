@@ -1,0 +1,91 @@
+--- 
++++ 
+@@ -144,13 +144,13 @@
+ 
+ #endif /* HAKIOS_BB_EFS_HOST_TEST */
+ 
+-/* ---- Constants, GPT Geometry (NX789J partition-table.md) & GUID tables ---- */
++/* ---- Constants, GPT sizes (dada fastboot, 2026-12-14) & GUID tables ---- */
+ 
+ #define EFS_SECTOR_BYTES        4096ULL
+ #define EFS_GPT_ENTRY_BYTES     128U
+ #define EFS_GPT_MAX_ENTRIES     256U
+ #define EFS_GPT_MAX_EBLOCKS     ((EFS_GPT_MAX_ENTRIES * EFS_GPT_ENTRY_BYTES + 4095U) / 4096U)
+-#define EFS_LUN5_MAX_BLOCKS     262144ULL  /* 1 GiB sanity ceiling (real LUN5 is 32 MiB = 8192 blks) */
++#define EFS_LUN5_MAX_BLOCKS     262144ULL  /* 1 GiB sanity ceiling */
+ #define EFS_PART_MAX_BYTES      (16ULL << 20) /* 16 MiB per-partition sanity ceiling */
+ #define EFS_IO_CHUNK_BYTES      (64U << 10)   /* 64 KiB streaming buffer (heap, not stack) */
+ #define EFS_DENY_LOG_BURST      64ULL
+@@ -233,8 +233,6 @@
+ /* Reference LUN 5 partition table from H:\unixnu-work\analysis\partition-table.md */
+ struct efs_part_spec {
+ 	const char *name;
+-	uint64_t    expected_first_lba;
+-	uint64_t    expected_last_lba;
+ 	uint64_t    expected_sectors;
+ 	uint8_t     type_guid[16];
+ };
+@@ -242,33 +240,33 @@
+ static const struct efs_part_spec g_efs_part_specs[HAKIOS_EFS_COUNT] = {
+ 	[HAKIOS_EFS_FS1] = {
+ 		.name = "modemst1",
+-		.expected_first_lba = 32ULL,
+-		.expected_last_lba = 1055ULL,
+-		.expected_sectors = 1024ULL,
++
++
++		.expected_sectors = 2048ULL,
+ 		.type_guid = EFS_GUID_BYTES(0xebbeadafu, 0x22c9u, 0xe33bu,
+ 		    0x8fu, 0x5du, 0x0eu, 0x81u, 0x68u, 0x6au, 0x68u, 0xcbu),
+ 	},
+ 	[HAKIOS_EFS_FS2] = {
+ 		.name = "modemst2",
+-		.expected_first_lba = 1056ULL,
+-		.expected_last_lba = 2079ULL,
+-		.expected_sectors = 1024ULL,
++
++
++		.expected_sectors = 2048ULL,
+ 		.type_guid = EFS_GUID_BYTES(0x0a288b1fu, 0x22c9u, 0xe33bu,
+ 		    0x8fu, 0x5du, 0x0eu, 0x81u, 0x68u, 0x6au, 0x68u, 0xcbu),
+ 	},
+ 	[HAKIOS_EFS_FSG] = {
+ 		.name = "fsg",
+-		.expected_first_lba = 2080ULL,
+-		.expected_last_lba = 3103ULL,
+-		.expected_sectors = 1024ULL,
++
++
++		.expected_sectors = 2048ULL,
+ 		.type_guid = EFS_GUID_BYTES(0x638ff8e2u, 0x22c9u, 0xe33bu,
+ 		    0x8fu, 0x5du, 0x0eu, 0x81u, 0x68u, 0x6au, 0x68u, 0xcbu),
+ 	},
+ 	[HAKIOS_EFS_FSC] = {
+ 		.name = "fsc",
+-		.expected_first_lba = 3104ULL,
+-		.expected_last_lba = 3135ULL,
+-		.expected_sectors = 32ULL,
++
++
++		.expected_sectors = 256ULL,
+ 		.type_guid = EFS_GUID_BYTES(0x57b90a16u, 0x22c9u, 0xe33bu,
+ 		    0x8fu, 0x5du, 0x0eu, 0x81u, 0x68u, 0x6au, 0x68u, 0xcbu),
+ 	},
+@@ -1062,7 +1060,7 @@
+ 	bool mirror = d96_secondary(hdr,backup_lba,last_usable,entry_blocks,entry_count,
+ 	    entries_crc,guid96,first_usable,entries);
+ 	EFS_FREE(hdr,EFS_SECTOR_BYTES);
+-	if (!mirror) { EFS_FREE(entries,entries_bytes); return EINVAL; }
++	if (!mirror) { EFS_LOG("D96a secondary GPT unavailable or mismatched\n"); EFS_FREE(entries,entries_bytes); return EINVAL; }
+ 
+ 	for (uint32_t i = 0; i < entry_count; i++) {
+ 		const uint8_t *e = entries + (size_t)i * EFS_GPT_ENTRY_BYTES;
+@@ -1091,6 +1089,8 @@
+ 		for (unsigned p=0;p<(unsigned)HAKIOS_EFS_COUNT;p++) {
+ 			bool named = efs_gpt_name_eq_ascii(e+56,g_efs_part_specs[p].name);
+ 			bool typed = !memcmp(e,g_efs_part_specs[p].type_guid,16);
++			if (named) EFS_LOG("D96a entry %s first=%llu blocks=%llu type_ok=%u\n",
++			    g_efs_part_specs[p].name,(unsigned long long)ef,(unsigned long long)(el-ef+1),(unsigned)typed);
+ 			if (named != typed) { EFS_FREE(entries,entries_bytes); return EINVAL; }
+ 		}
+ 		/* Track ztecfg bounds ONLY for non-overlap verification; NEVER read its data LBAs. */

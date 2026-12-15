@@ -1,0 +1,134 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -290,6 +290,7 @@
+ /* A retry of a wait which already exhausted its budget should park on the
+  * hardware interrupt immediately. This hint may race: no hint completes a fence. */
+ static uint32_t retryFence[2], retryParks;
++static uint32_t ringReuses;
+ static uint32_t ringRescans, ringSlow, ringTimeout, ringInvalid;
+ static uint64_t ringPeak;
+ static TUNABLE(uint32_t, gGPURetryPark, "gpu_retry_park", 1);
+@@ -961,6 +962,7 @@
+ 	/* gGPULock protects these chains. A live buffer holds its surface until unlink. */
+ 	static_assert(GPU_BUFFERS <= 65535, "surface handle width");
+ 	uint16_t fSurfaceHeads[256];
++	uint32_t fSurfaceCount; /* under gGPULock after initialization */
+ 	static unsigned surfaceKey(MiniIOSurface * s) {
+ 		uintptr_t x = (uintptr_t)s >> 5;
+ 		return (unsigned)((x ^ (x >> 8)) & 255u);
+@@ -982,6 +984,7 @@
+ 		uint16_t * head = &fSurfaceHeads[surfaceKey(s)];
+ 		b->surface = s;
+ 		b->nextSurface = *head;
++		++fSurfaceCount;
+ 		*head = (uint16_t)(b - fBuffers + 1);
+ 	}
+ 	void unindexSurface(struct gpu_buffer * b) {
+@@ -990,6 +993,7 @@
+ 			struct gpu_buffer * at = &fBuffers[*link - 1];
+ 			if (at == b) {
+ 				*link = b->nextSurface;
++				--fSurfaceCount;
+ 				b->nextSurface = 0;
+ 				return;
+ 			}
+@@ -1176,6 +1180,7 @@
+ 		return false;
+ 	}
+ 	bzero(fSurfaceHeads, sizeof(fSurfaceHeads));
++	fSurfaceCount = 0;
+ 	fBufferSerial = 0;
+ 	fBuffers = IONewZero(struct gpu_buffer, GPU_BUFFERS);
+ 	{
+@@ -2043,7 +2048,10 @@
+ 			}
+ 			if (!waited) bos[i].presumed = b->generation;
+ 			if (!b->surface) continue;
+-			uint32_t ticket = b->surface->drawnOn[1];
++			/* A compositor read must finish before the application overwrites
++			 * the same storage.  Only consider previously submitted work on the
++			 * other ring.  No same-ring wait is ever introduced. */
++			uint32_t ticket = b->surface->drawnOn[fYields ? 0u : 1u];
+ 			if (ticket && (!newest || (int32_t)(ticket - newest) > 0)) newest = ticket;
+ 		}
+ 		if (invalid) break;
+@@ -2065,6 +2073,7 @@
+ 	if (waited) {
+ 		spent = mach_absolute_time() - start;
+ 		gGPURingSyncWaits++;
++		if (fYields) ringReuses++;
+ 		gGPURingSyncWaited += spent;
+ 		absolutetime_to_nanoseconds(spent, &elapsed);
+ 		if (elapsed / NSEC_PER_USEC >= soft) ringSlow++;
+@@ -2115,7 +2124,7 @@
+ 		gGPUFairWaits++;
+ 		gGPUFairWaited += mach_absolute_time() - waited;
+ 	}
+-	if (gGPURingSyncMs != 0 && !fYields && dada_gpu_rings() &&
++	if (gGPURingSyncMs != 0 && fSurfaceCount != 0 && dada_gpu_rings() &&
+ 	    (ret = waitProducer(bos, request->nr_bos)) != kIOReturnSuccess) {
+ 		request->fence = 0;
+ 		IOLockUnlock(gGPULock);
+@@ -2138,11 +2147,14 @@
+ 		nanoseconds_to_absolutetime(GPU_PUSH_AGAIN_MS * NSEC_PER_MSEC, &pushInterval);
+ 		nanoseconds_to_absolutetime(5ULL * NSEC_PER_SEC, &reportInterval);
+ 	}
++	/* Validate handles once in the private copy. gGPULock excludes all
++	 * handle recycling until command validation and fence publication finish. */
+ 	again = pushInterval;
+ 	for (uint32_t i = 0; i < request->nr_bos; i++) {
+ 		struct gpu_buffer * b = buffer(bos[i].handle);
+ 
+ 		if (b == NULL) {
++			bos[i].handle = 0;
+ 			continue;
+ 		}
+ 		const bool host = (b->flags & GPU_BUFFER_HOST) != 0;
+@@ -2202,7 +2214,11 @@
+ 	gGPUStat.flushing += mach_absolute_time() - began;
+ 	gGPUStat.buffers += request->nr_bos;
+ 	for (uint32_t i = 0; i < request->nr_cmds; i++) {
+-		struct gpu_buffer * b = cmds[i].submit_idx < request->nr_bos ? buffer(bos[cmds[i].submit_idx].handle) : NULL;
++		struct gpu_buffer * b = NULL;
++		if (cmds[i].submit_idx < request->nr_bos) {
++			uint32_t handle = bos[cmds[i].submit_idx].handle;
++			if (handle) b = &fBuffers[handle - 1];
++		}
+ 
+ 		if (cmds[i].type != MSM_SUBMIT_CMD_BUF) {
+ 			continue;                               /* the other kinds are for a GPU shared between address spaces */
+@@ -2244,7 +2260,7 @@
+ 		uint64_t ns;
+ 
+ 		for (uint32_t i = 0; i < request->nr_bos; i++) {
+-			struct gpu_buffer * b = buffer(bos[i].handle);
++			struct gpu_buffer * b = (bos[i].handle ? &fBuffers[bos[i].handle - 1] : NULL);
+ 
+ 			big += b != NULL && b->size >= (4u << 20);
+ 		}
+@@ -2264,14 +2280,14 @@
+ 	 * told; the last submission of a frame names the surface the frame is drawn into.)
+ 	 */
+ 	for (uint32_t i = 0; request->fence != 0 && i < request->nr_bos; i++) {
+-		struct gpu_buffer * b = buffer(bos[i].handle);
++		struct gpu_buffer * b = (bos[i].handle ? &fBuffers[bos[i].handle - 1] : NULL);
+ 
+ 		if (b != NULL) {
+ 			b->fence = request->fence;
+ 			if (b->surface != NULL) {
+ 				/*
+ 				 * (with two rings, also as the last of its ring: a surface named on both is drawn when both are done.
+-				 * waitProducer orders the compositor after the current application producers on ring 1.)
++				 * waitProducer orders both directions when a surface changes rings.)
+ 				 */
+ 				if (dada_gpu_rings()) {
+ 					b->surface->drawnOn[request->fence & 1] = request->fence;
+@@ -2389,6 +2405,8 @@
+ 		redwood_tl("v75 sync us=%llu waits=%llu checks=%u slow=%u refused=%u stale=%u peak_us=%llu total_us=%llu retry_park=%u\n",
+ 		    v73At / 1000, gGPURingSyncWaits, ringRescans, ringSlow, ringTimeout, ringInvalid, ringPeak, producerNS / 1000,
+ 		    __atomic_exchange_n(&retryParks, 0u, __ATOMIC_RELAXED));
++		if (ringReuses) redwood_tl("v77 surface reuse waits=%u\n", ringReuses);
++		ringReuses = 0;
+ 		gGPURingSyncWaits = gGPURingSyncWaited = ringPeak = 0;
+ 		ringRescans = ringSlow = ringTimeout = ringInvalid = 0;
+ 		redwood_tl("v74 submit us=%llu lookups=%u probes=%u hits=%u timed=%u work_us=%llu take_us=%llu\n",

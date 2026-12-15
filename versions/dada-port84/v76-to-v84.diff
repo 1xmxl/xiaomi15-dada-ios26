@@ -1,0 +1,89 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1509,45 +1509,25 @@
+ // (IOSurfaceGetBaseAddress maps it into the task the first time) and sorting the ranges cost CPU on every commit and completion. The
+ // kernel keeps imports right without it: read-only ones are mapped coherent, GPU-written ones are cleaned and invalidated when mapped and
+ // unmapped, and write-combined surfaces hold no line at all.
+-// v68: RedwoodGPU maps normal copy-back IOSurfaces and RW_HOST hardware-coherently into GPU LLCC
+-// slice 9 (PTE_CORE_COHERENT), so userspace sys_dcache_flush on every commit and completion is
+-// redundant. Kill-switch: NB_SURFACE_FLUSH=1 restores legacy userspace flushing.
+-static const bool gSurfaceFlushEnabled=[]{
+- const char *v=getenv("NB_SURFACE_FLUSH");
+- if(v && v[0]=='0')return false;
+- return true;
+-}();
++#if (defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 270000) || \
++    (TARGET_OS_OSX && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 270000)
++static constexpr bool kSurfaceFlush=false;
++#else
++static constexpr bool kSurfaceFlush=true;
++#endif
++// Diagnostic: while /private/var/ngpu/debug/no-surface-flush exists when the process starts, no surface is flushed here either.
+ static const bool gSkipSurfaceFlush=access("/private/var/ngpu/debug/no-surface-flush",F_OK)==0;
+ static uint64_t flushSurfaces(NSMutableSet *surfaces) {
+- if(!gSurfaceFlushEnabled || gSkipSurfaceFlush)return 0;
+- const NSUInteger count=surfaces.count;
+- if(!count)return 0;
+- using Range=std::pair<uintptr_t,size_t>;
+- Range local[8];
+- std::vector<Range> spill;
+- if(count>8)spill.reserve(count);
+- size_t used=0;
+- for(NBTexture *texture in surfaces) {
+-  IOSurfaceRef surf=texture.surface;
+-  if(!surf)continue;
+-  Range r{reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(surf)),IOSurfaceGetAllocSize(surf)};
+-  if(used<8 && count<=8)local[used]=r;
+-  else {
+-   if(used==8 && count<=8)spill.assign(local,local+8);
+-   spill.emplace_back(r);
+-  }
+-  ++used;
+- }
+- if(!used)return 0;
+- Range *first=spill.empty()?local:spill.data();
+- auto last=first+used;
+- if(used>1) {
+-  std::sort(first,last);
+-  last=std::unique(first,last);
+-  gSurfaceFlushDuplicates+=(uint64_t)(first+used-last);
+- }
++ if(!kSurfaceFlush || !surfaces.count || gSkipSurfaceFlush)return 0;
++ std::vector<std::pair<uintptr_t,size_t>> ranges;
++ ranges.reserve(surfaces.count);
++ for(NBTexture *texture in surfaces)if(texture.surface)
++  ranges.emplace_back(reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(texture.surface)),IOSurfaceGetAllocSize(texture.surface));
++ std::sort(ranges.begin(),ranges.end());
++ const auto last=std::unique(ranges.begin(),ranges.end());
++ gSurfaceFlushDuplicates+=(uint64_t)(ranges.end()-last);
+  uint64_t flushed=0;
+- for(auto it=first;it!=last;++it) {
++ for(auto it=ranges.begin();it!=last;++it) {
+   const uint64_t began=nowUs();
+   sys_dcache_flush(reinterpret_cast<void *>(it->first),it->second);
+   gSurfaceFlushBytes+=it->second;gTimeSurfaceFlush.add(began);flushed+=it->second;
+@@ -4054,22 +4034,9 @@
+  // frame N+2 into the surface being copied, causing horizontal black bands and 64-px stepped tearing.
+  // Waiting only on the render server's surface-writing command buffers eliminates the race (fStatStale
+  // 0/0, driver time 6.05 ms -> 2.07 ms, 73 -> 82 fps) while keeping client and non-surface CBs async.
+- // v68: Under 3-slot zero-copy DPU scanout (dadascan_zc=1, dadascan_zc_pipe=2), MiniIOMobileFramebuffer
+- // waits for the display surface's GPU fence directly before DPU latch. Synchronously blocking backboardd
+- // inside [commit] serialized CPU encoding and GPU rendering on every Control Center intermediate surface.
+- // Kill-switch: NB_SYNC_PRESENT_COMMIT=1 restores legacy CPU-copy scanout commit-time wait.
+- static const int gSyncPresentCommit=[]{
+-  const char *v=getenv("NB_SYNC_PRESENT_COMMIT");
+-  if(v && v[0]=='1')return 1;
+-  if(v && v[0]=='0')return 0;
+-  return 2;
+- }();
+- if(gSyncPresentCommit && nativeIsRenderServer() && self.nativePresentation) {
++ if(nativeIsRenderServer() && self.nativePresentation) {
+   encodeDrain();
+-  if(!self.failedLocally && _handle) {
+-   if(gSyncPresentCommit==1)nmb_command_buffer_wait(_handle,0);
+-   else nmb_command_buffer_wait_scheduled(_handle);
+-  }
++  if(!self.failedLocally && _handle)nmb_command_buffer_wait(_handle,0);
+  }
+ }
+ // The runtime's half of a commit, on the encoding thread after the command buffer's encoders.

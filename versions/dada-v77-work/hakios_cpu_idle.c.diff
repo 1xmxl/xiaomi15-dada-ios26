@@ -1,0 +1,84 @@
+--- a/hakios_cpu_idle.c
++++ b/hakios_cpu_idle.c
+@@ -189,6 +189,21 @@
+ 	return hakios_pick_idle_cpu_pure_ex(idle_map, prime_mask, pri, mode, rr_cursor, false);
+ }
+ 
++/* When an idle hint is overridden, the opposite tier is guaranteed to
++ * have a candidate.  Do not classify the priority or read the policy twice. */
++static inline int
++hakios_resolve_pure(int hint, uint64_t idle, uint64_t prime, int pri,
++    int mode, bool dark, int *cursor)
++{
++	if (!hakios_should_override_idle_hint_pure_ex(hint, idle, prime, pri, mode, dark))
++		return hint;
++	if (prime & (1ULL << hint))
++		return hakios_lsb_first64(idle & ~prime);
++	const int chosen = hakios_lsb_next64(idle & prime, cursor ? *cursor : -1);
++	if (cursor && chosen >= 0) *cursor = chosen;
++	return chosen;
++}
++
+ /* ---- End pure Oryon Prime-aware idle CPU selection --------------------------------------------- */
+ 
+ /* All-Prime topologies normalize to zero, so all ones is reserved for
+@@ -306,6 +321,25 @@
+ 	    !os_atomic_load(&hakios_sched_panel_dark, relaxed);
+ }
+ 
++int hakios_resolve_idle_hint(int, uint64_t, int, int *);
++int
++hakios_resolve_idle_hint(int hint, uint64_t idle, int pri, int *cursor)
++{
++	int mode = os_atomic_load(&hakios_prime_bias_mode, relaxed);
++	bool dark = os_atomic_load(&hakios_sched_panel_dark, relaxed) != 0u;
++	uint64_t prime = hakios_prime_cpu_mask();
++	int chosen = hakios_resolve_pure(hint, idle, prime, pri, mode, dark, cursor);
++	if (chosen >= 0 && chosen != hint) {
++		unsigned cpu = current_processor()->cpu_id;
++		os_atomic_inc(&hakios_sched_stats[cpu].hint_migr, relaxed);
++		if ((prime >> chosen) & 1ULL)
++			os_atomic_inc(&hakios_sched_stats[cpu].to_prime, relaxed);
++		else
++			os_atomic_inc(&hakios_sched_stats[cpu].to_perf, relaxed);
++	}
++	return chosen;
++}
++
+ bool hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri);
+ bool
+ hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri)
+@@ -342,9 +376,9 @@
+ 	return chosen;
+ }
+ 
+-uint64_t hakios_cpu_idle_mach(int cpu);
++uint64_t hakios_cpu_idle_at(int cpu, uint64_t now);
+ uint64_t
+-hakios_cpu_idle_mach(int cpu)
++hakios_cpu_idle_at(int cpu, uint64_t now)
+ {
+ 	processor_t p = cpu_to_processor(cpu);
+ 	if (p == PROCESSOR_NULL) {
+@@ -354,11 +388,17 @@
+ 	/* Match recount_processor_usage's idle calculation without summing active tracks. */
+ 	const uint64_t idling = 1ULL << 63; /* RCT_PR_IDLING in recount.c */
+ 	struct recount_processor *recount = &p->pr_recount;
++	/* A sibling can switch out of idle during sampling. Retry a changed
++	 * timestamp once. A new idle period can start after this window. */
++	uint64_t stamp = os_atomic_load_wide(&recount->rpr_state_last_abs_time, acquire);
+ 	uint64_t idle = os_atomic_load(&recount->rpr_idle_time_mach, relaxed);
+-	uint64_t stamp = os_atomic_load_wide(&recount->rpr_state_last_abs_time, relaxed);
+-	if (stamp & idling) {
+-		idle += mach_absolute_time() - (stamp & ~idling);
+-	}
++	uint64_t check = os_atomic_load_wide(&recount->rpr_state_last_abs_time, acquire);
++	if (__improbable(check != stamp)) {
++		stamp = check;
++		idle = os_atomic_load(&recount->rpr_idle_time_mach, relaxed);
++	}
++	const uint64_t start = stamp & ~idling;
++	if ((stamp & idling) && start < now) idle += now - start;
+ 	return idle;
+ }
+ 

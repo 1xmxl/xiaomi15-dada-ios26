@@ -1,0 +1,86 @@
+--- a/apfs_vfsops.c
++++ b/apfs_vfsops.c
+@@ -28,6 +28,16 @@
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
+ #include "jobs.h"
++/* Stage0 DSU leaves the immutable boot image on /redwood. Keep the
++ * complete 96-byte component out of the 96-byte synthetic name slot. */
++#define D97C_LINK (D96_CC_BASE + D96_CC_COUNT)
++#define D97C_NAME "726564776F6F640000000000000000000000000000000000000000000000000000000000000000000000000000000000"
++#define D97C_TARGET "/redwood/" D97C_NAME
++static inline const char *
++d97c_name(const struct apfs_synth *sy)
++{
++	return sy->id == D97C_LINK ? D97C_NAME : sy->name;
++}
+ 
+ static LCK_GRP_DECLARE(apfs_lck_grp, "apfs");
+ 
+@@ -566,7 +576,11 @@
+ 			ino.obj_id = obj_id;
+ 			ino.parent_id = sy->parent;
+ 			const struct d96_job *job = cc_job(obj_id);
+-			if (job) {
++			if (obj_id == D97C_LINK) {
++				ino.mode = APFS_S_IFLNK | 0777;
++				ino.nchildren = 1;
++				ino.size = ino.alloced_size = size = sizeof(D97C_TARGET) - 1U;
++			} else if (job) {
+ 				ino.mode = APFS_S_IFREG | 0644;
+ 				ino.nchildren = 1;
+ 				ino.size = ino.alloced_size = size = job->size;
+@@ -661,8 +675,8 @@
+ 	uint32_t i;
+ 
+ 	for (i = 0; i < am->am_nsynth; i++) {
+-		if (am->am_synth[i].parent == parent && strlen(am->am_synth[i].name) == len &&
+-		    memcmp(am->am_synth[i].name, name, len) == 0) {
++		if (am->am_synth[i].parent == parent && strlen(d97c_name(&am->am_synth[i])) == len &&
++		    memcmp(d97c_name(&am->am_synth[i]), name, len) == 0) {
+ 			return &am->am_synth[i];
+ 		}
+ 	}
+@@ -1014,6 +1028,34 @@
+  * boot volume, a cryptex) and so may the phone's darwin partition.  volume < 0: the first
+  * that has a root directory.
+  */
++/* Called once on the unpublished System volume, after the four stock jobs. */
++static void
++d97c_preboot(struct apfs_mount *am)
++{
++	uint32_t bridge = 0, probe = 0;
++	uint64_t priv = 0, pre = 0, id = 0;
++	uint8_t dt = 0;
++	struct apfs_inode existing;
++	extern void loader_log_line(const char *);
++	if (!PE_parse_boot_argn("bb", &bridge, sizeof(bridge)) || bridge != 1 ||
++	    !PE_parse_boot_argn("mpss_probe", &probe, sizeof(probe)) || probe != 5 ||
++	    !am->am_synth || am->am_nsynth != D96_CC_COUNT || am->am_nsynth >= APFS_SYNTH_MAX)
++		return;
++	if (apfs_lookup(&am->am_vol, APFS_ROOT_DIR_INO_NUM, "private", 7, &priv, &dt) || dt != DT_DIR ||
++	    apfs_lookup(&am->am_vol, priv, "preboot", 7, &pre, &dt) || dt != DT_DIR ||
++	    apfs_lookup(&am->am_vol, pre, D97C_NAME, sizeof(D97C_NAME)-1U, &id, &dt) != ENOENT ||
++	    apfs_inode_get(&am->am_vol, D97C_LINK, &existing) != ENOENT ||
++	    apfs_synth_find(am, pre, D97C_NAME, sizeof(D97C_NAME)-1U)) {
++		loader_log_line("D97c preboot link skipped\n");
++		return;
++	}
++	struct apfs_synth *sy = &am->am_synth[am->am_nsynth];
++	sy->parent = pre;
++	sy->id = D97C_LINK;
++	am->am_nsynth++;
++	loader_log_line("D97c preboot link installed\n");
++}
++
+ /* While mounting, before this volume is published. Never shadow a real job. */
+ static void
+ d96_system_jobs(struct apfs_mount *am)
+@@ -1049,6 +1091,7 @@
+ 		strlcpy(sy->name,cc_jobs[i].name,sizeof(sy->name));
+ 	}
+ 	am->am_nsynth=D96_CC_COUNT;
++	d97c_preboot(am);
+ 	loader_log_line("D96e System CommCenter jobs=4 ro\n");
+ }
+ 

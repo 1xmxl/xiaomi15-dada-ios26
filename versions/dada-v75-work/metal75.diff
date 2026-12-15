@@ -1,0 +1,139 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -11,6 +11,7 @@
+ #import <objc/runtime.h>
+ #import <objc/message.h>
+ #include "NativeRenderServer.h"
++#include "DAG75.hpp"
+ #include <os/log.h>
+ #include <algorithm>
+ #include <array>
+@@ -1670,6 +1671,20 @@
+ @property(nonatomic,getter=isRequired) BOOL required;
+ @end
+ @implementation NBFunctionConstant
++// The public getter is isRequired. Metal's script builder uses required.
++- (BOOL)required {return self.isRequired;}
++@end
++// A short-lived view of the original function. Keep the compiled symbol and the
++// source name distinct, and preserve CNST declaration order for the script.
++@interface NBDAGFunction : NSObject
++@property(nonatomic,copy) NSString *name;
++@property(nonatomic,copy) NSArray<NBFunctionConstant *> *functionConstants;
++@end
++@implementation NBDAGFunction
++@end
++@interface MTLFunctionConstantValues (NBDAGScript)
++- (dispatch_data_t)newConstantScriptForFunction:(id)function name:(NSString *)name
++   specializedName:(NSString *)specialized errorMessage:(NSString **)message;
+ @end
+ @interface NBFunctionAttribute : NSObject
+ @property(nonatomic,copy) NSString *name;
+@@ -1811,7 +1826,7 @@
+ // retry of a pipeline the runtime refused because such a constant had no value.
+ - (id<MTLFunction>)nb_newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values zeroRest:(BOOL)zeroRest
+                                     error:(NSError **)error {
+- if(NBFunction *kernel=ciKernelFunction(self,name)){if(error)*error=nil;return (id<MTLFunction>)kernel;}
++ if(NBFunction *kernel=ciKernelFunction(self,name)){kernel.constantValues=[values copy];if(error)*error=nil;return (id<MTLFunction>)kernel;}
+  if(!values)values=[MTLFunctionConstantValues new];
+  if(!name || !values || !methodABI(values,@selector(newIndexedConstantArray),"@16@0:8") || !methodABI(values,@selector(newNamedConstantArray),"@16@0:8")) {
+   if(error)*error=nbError(@"unqualified function constant values");return nil;
+@@ -1968,6 +1983,34 @@
+   at=end;
+  }
+  return nil;
++}
++// Read the same metadata as Metal for stitchable functions, including functions
++// which have no runtime pipeline handle. The compiler consumes dispatch data.
++static NSData *dagConstantScript(NBFunction *fn,const dag75::Input &in,NSString **why) {
++ NSString *source=fn.sourceName?:fn.name;
++ NSString *alias=[source isEqualToString:fn.name]?nil:fn.name;
++ if(!in.constants.size() && !alias)return nil;
++ MTLFunctionConstantValues *values=fn.constantValues?:[MTLFunctionConstantValues new];
++ if(!methodABI(values,@selector(newConstantScriptForFunction:name:specializedName:errorMessage:),"@48@0:8@16@24@32^@40")) {
++  *why=@"Metal function constant script ABI unavailable";return nil;
++ }
++ NSMutableArray *constants=[NSMutableArray arrayWithCapacity:in.constants.size()];
++ for(const auto &c:in.constants) {
++  NBFunctionConstant *v=[NBFunctionConstant new];
++  v.name=[NSString stringWithUTF8String:c.name.c_str()];v.index=c.index;v.type=(MTLDataType)c.type;v.required=c.required;
++  if(!v.name.length || !constantBytes(c.type)) {
++   *why=[NSString stringWithFormat:@"unqualified Metal constant type %u for %@",(unsigned)c.type,source];return nil;
++  }
++  [constants addObject:v];
++ }
++ NBDAGFunction *view=[NBDAGFunction new];view.name=source;view.functionConstants=constants;
++ NSString *message=nil;
++ dispatch_data_t script=[values newConstantScriptForFunction:view name:source specializedName:alias errorMessage:&message];
++ if(!script) {*why=message?:[NSString stringWithFormat:@"Metal constant script unavailable for %@",source];return nil;}
++ const void *p=nullptr;size_t n=0;
++ __attribute__((objc_precise_lifetime)) dispatch_data_t mapped=dispatch_data_create_map(script,&p,&n);
++ if(!mapped || !p || !n || n>UINT32_MAX) {*why=@"invalid Metal function constant script";return nil;}
++ return [NSData dataWithBytes:p length:n];
+ }
+ // Each entry of a metallib's function list, in file order, as its name and TYPE (-1: none); false for a list that is not well formed.
+ static bool forEachLibraryEntry(NBLibrary *library,const std::function<bool(const std::string &,int)> &visit) {
+@@ -5366,26 +5409,49 @@
+  }
+  word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
+  word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
++ NSMutableArray<NSData *> *scripts=[NSMutableArray array];
++ auto refuse=[&](NSString *reason)->id<MTLLibrary> {
++  ++gStitchFailed;
++  noteProblem([NSString stringWithFormat:@"v75 DAG input: %@",reason]);
++  if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure
++                                  userInfo:@{NSLocalizedDescriptionKey:reason}];
++  return nil;
++ };
+  for(id function in functions) {
+-  NSData *bitcode=[function isKindOfClass:[NBFunction class]]?functionBitcode((NBFunction *)function):nil;
+-  if(!bitcode.length || bitcode.length>UINT32_MAX) {
+-   NSString *why=[NSString stringWithFormat:@"v74 DAG bitcode unavailable for %@",
+-        [function isKindOfClass:[NBFunction class]]?[(NBFunction *)function name]:@"foreign function"];
+-   noteProblem(why);if(error)*error=nbError(why);return nil;
+-  }
+-  word(0x62697463 /* 'bitc' */);word((uint32_t)bitcode.length);
+-  const uint8_t *b=(const uint8_t *)bitcode.bytes;request.insert(request.end(),b,b+bitcode.length);
+- }
+- // macOS 27's compiler (MTLCompilerObject::stitchFunctionDag) reads three more tagged slots after the functions, each a tag that
+- // is consumed whether or not it matches, and aborts when the request ends before them: 'nums' and the count of scripts, 'ptfm'
+- // and the platform, 'arid' and the size of an archive id. None of them, as zeros.
+- word(0x6e756d73 /* 'nums' */);word(0);word(0x7074666d /* 'ptfm' */);word(0);word(0x61726964 /* 'arid' */);word(0);
++  if(![function isKindOfClass:[NBFunction class]])return refuse(@"foreign function");
++  NBFunction *fn=(NBFunction *)function;
++  dag75::Input in;
++  NSString *source=fn.sourceName?:fn.name;
++  if(!dag75::find(fn.library.bytes,fn.library.length,source.UTF8String,in)) {
++   // Older containers without per-entry metadata still support the plain path.
++   if(fn.constantValues || ![source isEqualToString:fn.name])
++    return refuse([NSString stringWithFormat:@"cannot read metadata for %@",source]);
++   NSData *legacy=functionBitcode(fn);
++   if(!dag75::append(request,0x62697463,(const uint8_t*)legacy.bytes,legacy.length))
++    return refuse([NSString stringWithFormat:@"bitcode unavailable for %@",source]);
++   continue;
++  }
++  NSString *why=nil;
++  NSData *script=dagConstantScript(fn,in,&why);
++  if(why)return refuse(why);
++  if(script)[scripts addObject:script];
++  if(!dag75::append(request,0x62697463,in.code,in.size))return refuse(@"invalid DAG bitcode size");
++ }
++ word(0x6e756d73 /* 'nums' */);word((uint32_t)scripts.count);
++ for(NSData *script in scripts)
++  if(!dag75::append(request,0x61736372 /* 'ascr' */,(const uint8_t*)script.bytes,script.length))
++   return refuse(@"invalid DAG constant script size");
++ word(0x7074666d /* 'ptfm' */);word(0);word(0x61726964 /* 'arid' */);word(0);
++ if(scripts.count) {
++  static std::atomic<unsigned> reports{0};
++  if(reports.fetch_add(1)<4)NBLOG(@"v75 DAG functions=%lu scripts=%lu",(unsigned long)functions.count,(unsigned long)scripts.count);
++ }
+  NSString *warnings=nil,*failure=nil;
+  NSData *metallib=codeGenRequest(14,request,&warnings,&failure);
+  if(!metallib) {
+   gStitchFailed++;
+   if(!failure)failure=@"Metal DAG compiler returned no library";
+-  NBLOG(@"native-metal: stitched library: %@",[failure substringToIndex:MIN(failure.length,(NSUInteger)300)]);
++  NBLOG(@"native-metal: stitched library: %@ (v75 functions=%lu scripts=%lu)",[failure substringToIndex:MIN(failure.length,(NSUInteger)300)],(unsigned long)functions.count,(unsigned long)scripts.count);
+   noteProblem([@"stitched library: " stringByAppendingString:[failure substringToIndex:MIN(failure.length,(NSUInteger)120)]]);
+   if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure userInfo:@{NSLocalizedDescriptionKey:failure}];
+   return nil;

@@ -1,0 +1,54 @@
+--- 
++++ 
+@@ -2,6 +2,8 @@
+  * /dev/redwood-touch: a queue of touch samples (see sys/redwood_input.h).
+  */
+ #include <kern/clock.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
+ #include <kern/locks.h>
+ #include <kern/thread_call.h>
+ #include <libkern/libkern.h>
+@@ -222,6 +224,26 @@
+ 	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+ 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+ };
++
++/* Standalone metadata inspection. No modem, GPS, bridge, or EFS snapshot. */
++static void
++d96_gpt_worker(__unused void *arg, __unused wait_result_t wr)
++{
++	extern kern_return_t thread_terminate(thread_t thread);
++	extern int hakios_bb_efs_check_layout(void);
++	static int event96;
++	uint64_t deadline;
++	char line[96];
++	loader_log_line("D96b GPT worker waiting\n");
++	clock_interval_to_deadline(16000, NSEC_PER_MSEC, &deadline);
++	if (assert_wait_deadline((event_t)&event96, THREAD_UNINT, deadline) == THREAD_WAITING)
++		(void)thread_block(THREAD_CONTINUE_NULL);
++	loader_log_line("D96b GPT worker reading metadata\n");
++	int rc = hakios_bb_efs_check_layout();
++	snprintf(line,sizeof(line),"D96 EFS metadata-only check rc=%d\n",rc);
++	loader_log_line(line);
++	thread_terminate(current_thread());
++}
+ 
+ void
+ redwood_input_init(void)
+@@ -277,4 +299,14 @@
+ 	uint32_t mpss = 0;
+ 	if (PE_parse_boot_argn("mpss_probe", &mpss, sizeof(mpss)) && mpss != 0)
+ 		hakios_nx789j_modem_init();
+-}
++	else {
++		uint32_t check = 0, dada = 0;
++		thread_t worker = THREAD_NULL;
++		if (PE_parse_boot_argn("dada", &dada, sizeof(dada)) && dada == 1 &&
++		    PE_parse_boot_argn("dada_gpt_check",&check,sizeof(check)) && check == 1) {
++			if (kernel_thread_start(d96_gpt_worker,NULL,&worker) == KERN_SUCCESS)
++				thread_deallocate(worker);
++			else loader_log_line("D96b GPT worker failed\n");
++		}
++	}
++}

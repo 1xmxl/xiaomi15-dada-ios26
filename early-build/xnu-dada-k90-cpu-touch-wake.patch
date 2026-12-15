@@ -1,0 +1,145 @@
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -17,6 +17,8 @@
+  */
+ #include <kern/clock.h>
+ #include <kern/processor.h>
++#include <kern/sched_prim.h>
++#include <kern/startup.h>
+ #include <kern/thread.h>
+ #include <libkern/libkern.h>
+ #include <mach/mach_types.h>
+@@ -670,6 +672,19 @@
+  */
+ extern uint64_t redwood_touch_last;
+ static uint32_t touch_boost_ms = 1500, gpu_boost = 9;
++static TUNABLE(uint32_t, touch_wake, "dadacpu_touch_wake", 0);
++static uint64_t touch_down_time;
++
++void hakios_dada_cpu_touch_wake(uint64_t time);
++void
++hakios_dada_cpu_touch_wake(uint64_t time)
++{
++	if (touch_wake != 0 && touch_boost_ms != 0) {
++		__atomic_store_n(&touch_down_time, time, __ATOMIC_RELAXED);
++		thread_wakeup((event_t)&touch_down_time);
++	}
++}
++
+ static int32_t any_too_hot = 950;   /* any sensor over this halves every cap (dadaanyhot, tenths; was 110 C) */
+ #define ANY_TOO_HOT             any_too_hot
+ 
+@@ -741,6 +756,7 @@
+ 	int32_t temp = INT32_MIN, gpu_temp = INT32_MIN;
+ 	uint32_t gpu_high = GPU_HIGH;
+ 	uint32_t cpu_dynamic = 1, gpu_dynamic = 1;
++	uint64_t touch_serviced = __atomic_load_n(&touch_down_time, __ATOMIC_RELAXED);
+ 
+ 	PE_parse_boot_argn("dadacpu_dynamic", &cpu_dynamic, sizeof(cpu_dynamic));
+ 	PE_parse_boot_argn("dadagpu_dynamic", &gpu_dynamic, sizeof(gpu_dynamic));
+@@ -790,9 +806,45 @@
+ 		uint64_t now, elapsed, gpu_now;
+ 		uint32_t busy[4] = { 0 }, gpu_busy;
+ 
+-		delay_for_interval(WINDOW_MS, NSEC_PER_MSEC);
++		if (touch_wake != 0 && cpu_dynamic && touch_boost_ms != 0) {
++			uint64_t deadline = at_was + window;
++
++			if (mach_absolute_time() < deadline) {
++				assert_wait_deadline((event_t)&touch_down_time, THREAD_UNINT, deadline);
++				if (__atomic_load_n(&touch_down_time, __ATOMIC_RELAXED) != touch_serviced) {
++					thread_wakeup((event_t)&touch_down_time);
++				}
++				thread_block(THREAD_CONTINUE_NULL);
++			}
++			uint64_t touch = __atomic_load_n(&touch_down_time, __ATOMIC_RELAXED);
++			if (touch != 0 && touch != touch_serviced) {
++				uint64_t began = mach_absolute_time(), ns;
++				unsigned raised = 0;
++
++				touch_serviced = touch;
++				/* The touch path leaves the utilization and temperature sample schedule alone. */
++				if (touch <= began && began - touch < window) {
++					for (uint32_t d = 0; d < domains; d++) {
++						uint32_t want = MIN(cap[d], dom[d].top_sustained);
++						if (want > level[d] && set_level(d, want)) {
++							level[d] = want;
++							down[d] = 0;
++							raised++;
++						}
++					}
++					absolutetime_to_nanoseconds(began - touch, &ns);
++					say("touch wake: first vote in %llu us, %u CPU domains raised\n",
++					    ns / NSEC_PER_USEC, raised);
++				}
++			}
++		} else {
++			delay_for_interval(WINDOW_MS, NSEC_PER_MSEC);
++		}
+ 		now = mach_absolute_time();
+ 		elapsed = now - at_was;
++		if (touch_wake != 0 && cpu_dynamic && touch_boost_ms != 0 && elapsed < window) {
++			continue;
++		}
+ 		if (elapsed < window / 2) {
+ 			continue;
+ 		}
+@@ -846,10 +898,11 @@
+ 
+ 		/* touch boost (dadaboost) */
+ 		bool boosted = false;
+-		if (touch_boost_ms != 0 && redwood_touch_last != 0) {
++		uint64_t touched = __atomic_load_n(&redwood_touch_last, __ATOMIC_RELAXED);
++		if (touch_boost_ms != 0 && touched != 0 && touched <= now) {
+ 			uint64_t since;
+ 
+-			absolutetime_to_nanoseconds(now - redwood_touch_last, &since);
++			absolutetime_to_nanoseconds(now - touched, &since);
+ 			boosted = since < (uint64_t)touch_boost_ms * NSEC_PER_MSEC;
+ 		}
+ 
+--- a/bsd/dev/redwood_input.c
++++ b/bsd/dev/redwood_input.c
+@@ -3,6 +3,7 @@
+  */
+ #include <kern/clock.h>
+ #include <kern/locks.h>
++#include <kern/startup.h>
+ #include <kern/thread_call.h>
+ #include <libkern/libkern.h>
+ #include <miscfs/devfs/devfs.h>
+@@ -136,11 +137,18 @@
+ 
+ /* when a finger last touched the screen, in absolute time: the dada governor boosts the clocks for a while after (hakios_dada_cpu.c) */
+ uint64_t redwood_touch_last;
++extern void hakios_dada_cpu_touch_wake(uint64_t time);
++static TUNABLE(uint32_t, cpu_touch_replay, "dadacpu_touch_replay", 0);
+ 
+ void
+ redwood_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+ {
+-	redwood_touch_last = mach_absolute_time();
++	uint64_t time = mach_absolute_time();
++
++	__atomic_store_n(&redwood_touch_last, time, __ATOMIC_RELAXED);
++	if (type == REDWOOD_TOUCH_DOWN) {
++		hakios_dada_cpu_touch_wake(time);
++	}
+ 	touch_post(type, finger, x, y, true);
+ }
+ 
+@@ -197,6 +205,14 @@
+ 		}
+ 		if (t.type < REDWOOD_TOUCH_DOWN || t.type > REDWOOD_BUTTON_UP) {
+ 			return EINVAL;
++		}
++		if (cpu_touch_replay && t.type <= REDWOOD_TOUCH_UP) {
++			uint64_t time = mach_absolute_time();
++
++			__atomic_store_n(&redwood_touch_last, time, __ATOMIC_RELAXED);
++			if (t.type == REDWOOD_TOUCH_DOWN) {
++				hakios_dada_cpu_touch_wake(time);
++			}
+ 		}
+ 		touch_post(t.type, t.finger, t.x, t.y, false);
+ 	}

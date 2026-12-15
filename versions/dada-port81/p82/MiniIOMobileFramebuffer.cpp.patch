@@ -1,0 +1,61 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -207,15 +207,8 @@
+  * 0 = synchronous wait_latch; 1 = force async latchReaper.
+  */
+ static TUNABLE(uint32_t, gScanZcPipe, "dadascan_zc_pipe", 2);
+-/*
+- * Xiaomi 15 resting Dynamic Island anti-aliased black pill mask (fb_island=1 default ON; =0 off):
+- * centered on 1200 px physical panel and vertically aligned to iOS status bar (y=97.0).
+- * Optional pixel overrides: fb_island_top=, fb_island_w=, fb_island_h=.
+- */
++/* iPhone18,3 resting aperture in logical scanout coordinates, K90 35100f5 lineage. */
+ static TUNABLE(uint32_t, gFBIsland, "fb_island", 1);
+-static TUNABLE(uint32_t, gFBIslandTop, "fb_island_top", FB_ISLAND_TOP);
+-static TUNABLE(uint32_t, gFBIslandWidth, "fb_island_w", FB_ISLAND_WIDTH);
+-static TUNABLE(uint32_t, gFBIslandHeight, "fb_island_h", FB_ISLAND_HEIGHT);
+ #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
+ static TUNABLE(uint32_t, gQueue, "fb_queue", 2);
+ static inline unsigned
+@@ -419,6 +412,8 @@
+ 
+ static IOMobileFramebuffer * gFramebuffer;      /* (for MiniIOMobileFramebufferEnd) */
+ 
++#include "MiniFramebufferDCS.inc"
++
+ static void
+ setNumber(OSDictionary * dict, const char * key, uint64_t value)
+ {
+@@ -1340,8 +1335,7 @@
+ 	if (gFBIsland == 0u) {
+ 		return;
+ 	}
+-	if (!fb_island_shape_for_params(fWidth, fHeight, fPanelWidth,
+-	        (int32_t) gFBIslandTop, (int32_t) gFBIslandWidth, (int32_t) gFBIslandHeight, &shape) ||
++	if (!fb_island_shape_for_display(fWidth, fHeight, &shape) ||
+ 	    !fb_island_box(&shape, fWidth, fHeight, fWidth, fHeight, &x0, &y0, &w, &h)) {
+ 		return;
+ 	}
+@@ -1461,11 +1455,13 @@
+ 		IOLock *gate = MiniIOSurfaceBeginPresent(s, prepared, &changed);
+ 		if (gate) {
+ 			if (fIsland.h != 0 && s->pixels() != NULL &&
++			    s->info.height >= (uint32_t)(fIsland.y0 + fIsland.h) &&
++			    s->info.width >= (uint32_t)(fIsland.x0 + fIsland.w) &&
+ 			    s->info.bytesPerRow >= (uint32_t) (fIsland.x0 + fIsland.w) * 4u) {
+ 				const bool l10r = (s->info.pixelFormat == 0x6c313072u);
+ 				uint8_t * base = s->pixels();
+ 				for (int32_t y = fIsland.y0; y < fIsland.y0 + fIsland.h; y++) {
+-					fb_island_row_zc(&fIsland, y, (uint32_t *) (void *) (base + (size_t) y * s->info.bytesPerRow), l10r);
++					fb_island_row(&fIsland, y, (uint32_t *) (void *) (base + (size_t) y * s->info.bytesPerRow), l10r);
+ 				}
+ 				__asm__ volatile ("dsb sy" ::: "memory");
+ 			}
+@@ -2671,6 +2667,7 @@
+ 	if (fb->start(provider)) {
+ 		publishDisplayNode();
+ 		publishAccelerator(provider);
++		dcs_start(provider);
+ 	} else {
+ 		fb->detach(provider);
+ 	}

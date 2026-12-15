@@ -1,0 +1,296 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -137,7 +137,74 @@
+ #define kFBDefaultScale         3
+ static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
+ /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
+-static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
++#define ACTIVE_TOUCH_WINDOW_MS  1200u                   /* frames within 1.2 s of last touch feed active-touch histogram */
++#define GESTURE_TOUCH_WINDOW_MS 500u                    /* frames within 500 ms of last touch (excludes idle 30 Hz clock icon) */
++static TUNABLE(uint32_t, gFBTrace, "fbtrace", 0);
++static volatile uint32_t gFBOpenedCount, gFBUnimplCount;
++/* ---- Pure v58-w29 FB serial noise budget helpers (host-testable, FP_ARITH=0) ----------------- */
++/*
++ * Wave-29 COM6 serial noise compression for MiniIOMobileFramebuffer (104 -> ~10 lines on cold boot):
++ *   - Default gFBTrace=0 silences per-selector call traces (47 lines), benign unimplemented iOS 26
++ *     selector probes (16 lines), repeat client open / notification port lines (11 lines), redundant
++ *     first-8 swap / CPU-copy / layer-change traces (13 lines), and verbose 5 s raw swap-header dumps
++ *     (6 lines), while 100% preserving display geometry, scanout confirmation, zero-copy flip stats,
++ *     5 s FPS/latency/jitter/active-touch/gesture-active histograms, and every error/warning print.
++ *   - Passing existing boot-arg fbtrace=3 restores full legacy bring-up verbosity (0 new boot-args).
++ */
++static inline bool
++fb_log_selector_call_w29(uint32_t selector, uint8_t calls_so_far, uint32_t fbtrace)
++{
++	return selector < 128u && calls_so_far < fbtrace;
++}
++
++static inline bool
++fb_log_unimpl_selector_w29(uint32_t selector, bool already_logged, uint32_t fbtrace)
++{
++	return fbtrace != 0u && selector < 128u && !already_logged;
++}
++
++static inline bool
++fb_log_client_open_w29(uint32_t open_idx, uint32_t fbtrace)
++{
++	return fbtrace != 0u || open_idx == 0u;
++}
++
++static inline bool
++fb_log_notify_port_w29(uint32_t fbtrace)
++{
++	return fbtrace != 0u;
++}
++
++static inline bool
++fb_log_swap_detail_w29(uint32_t swaps_shown, uint32_t fbtrace)
++{
++	return swaps_shown < (fbtrace != 0u ? 8u : 1u);
++}
++
++static inline bool
++fb_log_cpu_copy_w29(uint32_t copy_idx, uint32_t fbtrace)
++{
++	return copy_idx < (fbtrace != 0u ? 4u : 1u);
++}
++
++static inline bool
++fb_log_layer_change_w29(uint32_t prev_layers, uint32_t new_layers, uint32_t fbtrace)
++{
++	return prev_layers != new_layers && (fbtrace != 0u || prev_layers == 0u);
++}
++
++static inline bool
++fb_log_verbose_5s_detail_w29(uint32_t fbtrace)
++{
++	return fbtrace != 0u;
++}
++/* ---- End pure v58-w29 FB serial noise budget helpers ----------------------------------------- */
++static inline bool
++fb_frame_is_active_touch(uint64_t now_abs, uint64_t touch_abs, uint64_t window_abs)
++{
++	return touch_abs != 0u && now_abs >= touch_abs && (now_abs - touch_abs) <= window_abs;
++}
++
+ 
+ /*
+  * A recording of the screen, for a machine one cannot look at while it runs (the phone is
+@@ -520,6 +587,11 @@
+ 	/* ... and how evenly: the time from each frame to the next, counted by the millisecond (the last count: longer) */
+ 	uint64_t        fLastFrame;
+ 	uint32_t        fFrameTimes[FRAME_TIMES + 1], fFramePauses, fFrameLongest;
++	/* companion histogram restricted to frames within ACTIVE_TOUCH_WINDOW_MS (1.2 s) of redwood_touch_last */
++	uint32_t        fActiveFrameTimes[FRAME_TIMES + 1], fActiveFramePauses, fActiveFrameLongest;
++	/* tight gesture-active histogram restricted to frames within GESTURE_TOUCH_WINDOW_MS (500 ms) of redwood_touch_last */
++	uint32_t        fGestureFrameTimes[FRAME_TIMES + 1], fGestureFramePauses, fGestureFrameLongest;
++
+ 	/* boot-arg fb_diff=1: which pixels of the panel each frame changed (it costs: the panel's memory is slow to read) */
+ 	bool            fDiff;
+ 	uint64_t        fDiffPixels;
+@@ -1353,15 +1425,21 @@
+ {
+ 	static const uint32_t limits[] = { 10, 18, 26, 35, FRAME_TIMES + 1 };
+ 	uint32_t within[sizeof(limits) / sizeof(limits[0])] = { 0 }, total = 0, sum = 0, half = 0, most = 0;
++	uint32_t aWithin[sizeof(limits) / sizeof(limits[0])] = { 0 }, aTotal = 0, aSum = 0, aHalf = 0, aMost = 0;
++	uint32_t gWithin[sizeof(limits) / sizeof(limits[0])] = { 0 }, gTotal = 0, gSum = 0, gHalf = 0, gMost = 0;
+ 
+ 	for (uint32_t ms = 0; ms <= FRAME_TIMES; ms++) {
+ 		for (uint32_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
+ 			if (ms < limits[i]) {
+ 				within[i] += fFrameTimes[ms];
++				aWithin[i] += fActiveFrameTimes[ms];
++				gWithin[i] += fGestureFrameTimes[ms];
+ 				break;
+ 			}
+ 		}
+ 		total += fFrameTimes[ms];
++		aTotal += fActiveFrameTimes[ms];
++		gTotal += fGestureFrameTimes[ms];
+ 	}
+ 	for (uint32_t ms = 0; ms <= FRAME_TIMES && total != 0; ms++) {
+ 		sum += fFrameTimes[ms];
+@@ -1372,13 +1450,45 @@
+ 			most = ms + 1;
+ 		}
+ 	}
++	for (uint32_t ms = 0; ms <= FRAME_TIMES && aTotal != 0; ms++) {
++		aSum += fActiveFrameTimes[ms];
++		if (aHalf == 0 && 2 * aSum >= aTotal) {
++			aHalf = ms + 1;
++		}
++		if (aMost == 0 && 100 * aSum >= 95 * aTotal) {
++			aMost = ms + 1;
++		}
++	}
++	for (uint32_t ms = 0; ms <= FRAME_TIMES && gTotal != 0; ms++) {
++		gSum += fGestureFrameTimes[ms];
++		if (gHalf == 0 && 2 * gSum >= gTotal) {
++			gHalf = ms + 1;
++		}
++		if (gMost == 0 && 100 * gSum >= 95 * gTotal) {
++			gMost = ms + 1;
++		}
++	}
+ 	if (total != 0) {
+ 		IOLog("MiniIOMobileFramebuffer: from one frame to the next: %u times under 10 ms, %u under 18, %u under 26, %u under 35, "
+ 		    "%u longer (the longest %u ms); half under %u ms, 95 in 100 under %u ms; %u pauses\n", within[0], within[1],
+ 		    within[2], within[3], within[4], fFrameLongest, half, most, fFramePauses);
+ 	}
++	if (aTotal != 0) {
++		IOLog("MiniIOMobileFramebuffer: active-touch frame intervals: %u times under 10 ms, %u under 18, %u under 26, %u under 35, "
++		    "%u longer (the longest %u ms); half under %u ms, 95 in 100 under %u ms; %u pauses\n", aWithin[0], aWithin[1],
++		    aWithin[2], aWithin[3], aWithin[4], fActiveFrameLongest, aHalf, aMost, fActiveFramePauses);
++	}
++	if (gTotal != 0) {
++		IOLog("MiniIOMobileFramebuffer: gesture-active frame intervals: %u times under 10 ms, %u under 18, %u under 26, %u under 35, "
++		    "%u longer (the longest %u ms); half under %u ms, 95 in 100 under %u ms; %u pauses\n", gWithin[0], gWithin[1],
++		    gWithin[2], gWithin[3], gWithin[4], fGestureFrameLongest, gHalf, gMost, fGestureFramePauses);
++	}
+ 	bzero(fFrameTimes, sizeof(fFrameTimes));
+ 	fFramePauses = fFrameLongest = 0;
++	bzero(fActiveFrameTimes, sizeof(fActiveFrameTimes));
++	fActiveFramePauses = fActiveFrameLongest = 0;
++	bzero(fGestureFrameTimes, sizeof(fGestureFrameTimes));
++	fGestureFramePauses = fGestureFrameLongest = 0;
+ }
+ 
+ static bool traceTouch(uint64_t now);
+@@ -2116,18 +2226,45 @@
+ 	shown = began;
+ 	IOLockLock(fLock);
+ 	if (fLastFrame != 0) {
++		uint64_t lastTouch = __atomic_load_n(&redwood_touch_activity, __ATOMIC_RELAXED);
++		uint64_t touchWinAbs = 0;
++		uint64_t gestureWinAbs = 0;
++		bool activeTouch = false;
++		bool gestureTouch = false;
++
++		if (lastTouch != 0) {
++			nanoseconds_to_absolutetime((uint64_t) ACTIVE_TOUCH_WINDOW_MS * NSEC_PER_MSEC, &touchWinAbs);
++			nanoseconds_to_absolutetime((uint64_t) GESTURE_TOUCH_WINDOW_MS * NSEC_PER_MSEC, &gestureWinAbs);
++			activeTouch = fb_frame_is_active_touch(began, lastTouch, touchWinAbs);
++			gestureTouch = fb_frame_is_active_touch(began, lastTouch, gestureWinAbs);
++		}
+ 		absolutetime_to_nanoseconds(began - fLastFrame, &nanos);
+ 		nanos /= NSEC_PER_MSEC;
+ 		if (nanos >= FRAME_PAUSE) {
+ 			fFramePauses++;
++			if (activeTouch) {
++				fActiveFramePauses++;
++			}
++			if (gestureTouch) {
++				fGestureFramePauses++;
++			}
+ 		} else {
+-			fFrameTimes[nanos < FRAME_TIMES ? nanos : FRAME_TIMES]++;
++			uint32_t bucket = nanos < FRAME_TIMES ? (uint32_t) nanos : FRAME_TIMES;
++			fFrameTimes[bucket]++;
+ 			fFrameLongest = nanos > fFrameLongest ? (uint32_t) nanos : fFrameLongest;
++			if (activeTouch) {
++				fActiveFrameTimes[bucket]++;
++				fActiveFrameLongest = nanos > fActiveFrameLongest ? (uint32_t) nanos : fActiveFrameLongest;
++			}
++			if (gestureTouch) {
++				fGestureFrameTimes[bucket]++;
++				fGestureFrameLongest = nanos > fGestureFrameLongest ? (uint32_t) nanos : fGestureFrameLongest;
++			}
+ 		}
+ 	}
+ 	fLastFrame = began;
+ 	uint32_t cleared = swapWord(swap, SWAP_LAYERS_CLEARED);
+-	report = fSwapsShown < 8;
++	report = fb_log_swap_detail_w29(fSwapsShown, gFBTrace);
+ 	if (report) {
+ 		IOLog("MiniIOMobileFramebuffer: swap %u (#%u): surfaces %u %u %u %u, layers set 0x%x cleared 0x%x\n",
+ 		    swapWord(swap, SWAP_ID), fSwapsShown, swapWord(swap, SWAP_SURFACE(0)), swapWord(swap, SWAP_SURFACE(1)),
+@@ -2155,7 +2292,7 @@
+ 		}
+ 	}
+ 	if (fScan && !scanned) {
+-		if (fScanCopied++ < 4) {
++		if (fb_log_cpu_copy_w29(fScanCopied++, gFBTrace)) {
+ 			IOLog("MiniIOMobileFramebuffer: swap %u is copied by the CPU (surfaces %u %u %u %u)\n", swapWord(swap, SWAP_ID),
+ 			    resolved[0].sid, resolved[1].sid, resolved[2].sid, resolved[3].sid);
+ 		}
+@@ -2244,9 +2381,11 @@
+ 		    micros(drawn));
+ 	}
+ 	if (layers != fLayersShown) {
++		if (fb_log_layer_change_w29(fLayersShown, layers, gFBTrace)) {
+ 		IOLog("MiniIOMobileFramebuffer: swap #%u: surfaces in layers 0x%x now (0x%x before): %u %u %u %u\n", fSwapsShown, layers,
+ 		    fLayersShown, swapWord(swap, SWAP_SURFACE(0)), swapWord(swap, SWAP_SURFACE(1)), swapWord(swap, SWAP_SURFACE(2)),
+ 		    swapWord(swap, SWAP_SURFACE(3)));
++		}
+ 		fLayersShown = layers;
+ 	}
+ 
+@@ -2272,7 +2411,7 @@
+ 		    fStatHeld, fStatLost, fStatSwapsLate);
+ 		IOLog("MiniIOMobileFramebuffer: %u swaps came before the GPU work of their surface, %u of them shown without it\n",
+ 		    fStatStale, fStatStaleShown);
+-		if (surfaces[0] != NULL) {
++		if (fb_log_verbose_5s_detail_w29(gFBTrace) && surfaces[0] != NULL) {
+ 			IOLog("MiniIOMobileFramebuffer: the last swap's surface %u: its last GPU submission %u (0: none ever named it)\n",
+ 			    surfaces[0]->sid, surfaces[0]->drawn);
+ 		}
+@@ -2284,7 +2423,7 @@
+ 		 * here -- swaps with no surface in them, or with one not found. The words of the header
+ 		 * that are not zero, offset:value, for what the window server put where.
+ 		 */
+-		{
++		if (fb_log_verbose_5s_detail_w29(gFBTrace)) {
+ 			char words[400];
+ 			unsigned at = 0;
+ 
+@@ -2676,7 +2815,7 @@
+ 		return false;
+ 	}
+ 	fTask = owningTask;
+-	{
++	if (fb_log_client_open_w29(__atomic_fetch_add(&gFBOpenedCount, 1u, __ATOMIC_RELAXED), gFBTrace)) {
+ 		char procname[32] = "?";
+ 		proc_selfname(procname, sizeof(procname));
+ 		IOLog("MiniIOMobileFramebuffer: opened by %s[%d], type %u\n", procname, proc_selfpid(), (unsigned) type);
+@@ -2743,7 +2882,9 @@
+ {
+ 	mach_port_t old;
+ 
+-	IOLog("MiniIOMobileFramebuffer: notification port for type %u\n", (unsigned) type);
++	if (fb_log_notify_port_w29(gFBTrace)) {
++		IOLog("MiniIOMobileFramebuffer: notification port for type %u\n", (unsigned) type);
++	}
+ 	if (type >= kFBNotifyTypes) {
+ 		return kIOReturnBadArgument;
+ 	}
+@@ -2877,7 +3018,7 @@
+ 	uint64_t * out = args->scalarOutput;
+ 	MiniIOSurface * s;
+ 
+-	if (selector < 128 && gFBCalls[selector] < gFBTrace) {
++	if (fb_log_selector_call_w29(selector, selector < 128u ? gFBCalls[selector] : 255u, gFBTrace)) {
+ 		char procname[32] = "?";
+ 
+ 		gFBCalls[selector]++;
+@@ -3036,12 +3177,16 @@
+ 		break;
+ 	}
+ 
+-	if (selector < 128 && !(gFBLogged[selector / 64] & (1ULL << (selector % 64)))) {
++	(void) __atomic_add_fetch(&gFBUnimplCount, 1u, __ATOMIC_RELAXED);
++	if (selector < 128) {
++		bool already = (gFBLogged[selector / 64] & (1ULL << (selector % 64))) != 0ULL;
+ 		gFBLogged[selector / 64] |= 1ULL << (selector % 64);
+-		IOLog("MiniIOMobileFramebuffer: selector %u not implemented (scalars %u in [0x%llx 0x%llx 0x%llx], %u out; "
+-		    "structure %u in, %u out)\n", selector, args->scalarInputCount, args->scalarInputCount > 0 ? in[0] : 0,
+-		    args->scalarInputCount > 1 ? in[1] : 0, args->scalarInputCount > 2 ? in[2] : 0, args->scalarOutputCount,
+-		    args->structureInputSize, args->structureOutputSize);
++		if (fb_log_unimpl_selector_w29(selector, already, gFBTrace)) {
++			IOLog("MiniIOMobileFramebuffer: selector %u not implemented (scalars %u in [0x%llx 0x%llx 0x%llx], %u out; "
++			    "structure %u in, %u out)\n", selector, args->scalarInputCount, args->scalarInputCount > 0 ? in[0] : 0,
++			    args->scalarInputCount > 1 ? in[1] : 0, args->scalarInputCount > 2 ? in[2] : 0, args->scalarOutputCount,
++			    args->structureInputSize, args->structureOutputSize);
++		}
+ 	}
+ 	/* a request that only sets something is accepted; one that wants an answer gets zeros */
+ 	if (args->scalarOutputCount != 0) {

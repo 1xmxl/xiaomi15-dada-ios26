@@ -1,0 +1,28 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4090,22 +4090,10 @@
+  // frame N+2 into the surface being copied, causing horizontal black bands and 64-px stepped tearing.
+  // Waiting only on the render server's surface-writing command buffers eliminates the race (fStatStale
+  // 0/0, driver time 6.05 ms -> 2.07 ms, 73 -> 82 fps) while keeping client and non-surface CBs async.
+- // v68: Under 3-slot zero-copy DPU scanout (dadascan_zc=1, dadascan_zc_pipe=2), MiniIOMobileFramebuffer
+- // waits for the display surface's GPU fence directly before DPU latch. Synchronously blocking backboardd
+- // inside [commit] serialized CPU encoding and GPU rendering on every Control Center intermediate surface.
+- // Kill-switch: NB_SYNC_PRESENT_COMMIT=1 restores legacy CPU-copy scanout commit-time wait.
+- static const int gSyncPresentCommit=[]{
+-  const char *v=getenv("NB_SYNC_PRESENT_COMMIT");
+-  if(v && v[0]=='1')return 1;
+-  if(v && v[0]=='0')return 0;
+-  return 2;
+- }();
+- if(gSyncPresentCommit && nativeIsRenderServer() && self.nativePresentation) {
++ // Port of NX789J t117. Keep the v80 policy in the separate control build.
++ if(nativeIsRenderServer() && self.nativePresentation) {
+   encodeDrain();
+-  if(!self.failedLocally && _handle) {
+-   if(gSyncPresentCommit==1)nmb_command_buffer_wait(_handle,0);
+-   else nmb_command_buffer_wait_scheduled(_handle);
+-  }
++  if(!self.failedLocally && _handle)nmb_command_buffer_wait(_handle,0);
+  }
+ }
+ // The runtime's half of a commit, on the encoding thread after the command buffer's encoders.

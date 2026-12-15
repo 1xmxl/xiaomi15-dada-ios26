@@ -1,0 +1,78 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -696,6 +696,8 @@
+ /* K90 AnnibaleGPUMemory.inc (832b78b) uses 256 MiB. Compare it on the compositor only. */
+ #define GPU_KEPT_COMPOSITOR_BYTES (256ull << 20)
+ static TUNABLE(uint32_t, gGPUCompositorPool, "gpu_compositor_pool_256", 0);
++static TUNABLE(uint32_t, gGPUReclaimVA, "gpu_reclaim_va", 0);
++#define GPU_RECLAIM_ATTEMPTS    4
+ #define GPU_KEPT_SECONDS        60              /* a buffer not asked for again in so long is let go */
+ #define GPU_KEEP_FROM           (256u << 10)    /* bytes: smaller ones are not worth it */
+ static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
+@@ -726,6 +728,7 @@
+ 	bool keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags);
+ 	IOReturn hostBuffer(struct redwood_host * request);
+ 	void dropKept(struct gpu_kept * k);
++	uint64_t allocateVA(uint64_t size);
+ 	void reap(gpu_release_batch *batch = NULL);
+ 	IOReturn gemNew(struct msm_gem_new * request);
+ 	IOReturn surfaceBuffer(struct redwood_surface * request);
+@@ -920,7 +923,7 @@
+ 			break;
+ 		}
+ 	}
+-	if (b == NULL || (b->address = redwood_gpu_address(size)) == 0) {
++	if (b == NULL || (b->address = allocateVA(size)) == 0) {
+ 		IOLog("RedwoodGPU: no %s left for a buffer of %llu bytes\n", b ? "addresses" : "handles", size);
+ 		return NULL;
+ 	}
+@@ -982,6 +985,49 @@
+ 	k->memory->release();
+ 	k->memory = NULL;
+ 	fKeptBytes -= k->size;
++}
++
++/*
++ * Retry only an address-space shortage. Each kept buffer belongs to this
++ * client and is already idle; dropKept removes the mapping before recycling
++ * the VA. Prefer an exact-or-larger idle range, then try joining nearby free
++ * ranges by dropping the oldest smaller entries. Bound the work under gGPULock.
++ */
++uint64_t
++RedwoodGPUUserClient::allocateVA(uint64_t size)
++{
++	uint64_t address = redwood_gpu_address(size);
++	if (address != 0 || gGPUReclaimVA == 0 || fKeptBytes == 0 || !redwood_gpu_ready()) {
++		return address;
++	}
++
++	uint64_t reclaimed = 0;
++	unsigned count = 0;
++	for (; count < GPU_RECLAIM_ATTEMPTS && address == 0; count++) {
++		struct gpu_kept * oldest = NULL, * fit = NULL;
++		for (auto &entry : fKept) {
++			if (entry.memory == NULL) {
++				continue;
++			}
++			if (entry.size >= size && (fit == NULL || entry.size < fit->size ||
++			    (entry.size == fit->size && entry.since < fit->since))) {
++				fit = &entry;
++			}
++			if (oldest == NULL || entry.since < oldest->since) {
++				oldest = &entry;
++			}
++		}
++		struct gpu_kept * victim = fit != NULL ? fit : oldest;
++		if (victim == NULL) {
++			break;
++		}
++		reclaimed += victim->size;
++		dropKept(victim);
++		address = redwood_gpu_address(size);
++	}
++	IOLog("RedwoodGPU: VA recovery reclaimed %llu KiB from %u idle buffers, allocation %s\n",
++	    reclaimed >> 10, count, address != 0 ? "succeeded" : "still unavailable");
++	return address;
+ }
+ 
+ /* With the lock held, the GPU done with the buffer: kept if it is worth it (those kept longest make way). */

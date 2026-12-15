@@ -1,0 +1,26 @@
+--- a/gpu-rt/crates/metal2vulkan/src/lower/raytracing/emit.rs
++++ b/gpu-rt/crates/metal2vulkan/src/lower/raytracing/emit.rs
+@@ -236,6 +236,10 @@
+     let non_opaque_culled = fb.binary(BinOp::LogicalAnd, forced_non_opaque, cull_non_opaque)?;
+     let cull_all = fb.binary(BinOp::LogicalOr, all_skipped, opaque_culled)?;
+     let cull_all = fb.binary(BinOp::LogicalOr, cull_all, non_opaque_culled)?;
++    // A constant ray flag mask must be legal even in a statically
++    // unreachable traversal block. The independent cull_all predicate
++    // already suppresses that traversal and returns a miss.
++    let word = fb.select(all_skipped, zero, word)?;
+     Ok((word, cull_all, ccw))
+ }
+ 
+--- a/gpu-rt/crates/metal2vulkan/src/lower/raytracing/emit/tests.rs
++++ b/gpu-rt/crates/metal2vulkan/src/lower/raytracing/emit/tests.rs
+@@ -167,6 +167,10 @@
+                             let case = format!("{input:?}: {got:x?}");
+                             assert_eq!(got[1] == 1, cull_all, "{case}");
+                             assert_eq!(got[2] == 1, winding == 1, "{case}");
++                            // Validate dead traversal operands too: spirv-val
++                            // inspects constant masks even in unreachable blocks.
++                            assert_ne!(got[0] & (SKIP_TRIANGLES | SKIP_AABBS),
++                                       SKIP_TRIANGLES | SKIP_AABBS, "{case}");
+                             if cull_all {
+                                 continue;
+                             }

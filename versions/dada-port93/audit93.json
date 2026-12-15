@@ -1,0 +1,54 @@
+{
+  "payload": "513b675404448c5462de39d5061df0ad85b10b3179b71a1d2980d2eb226c7f9d",
+  "images": {
+    "usb": {
+      "img": "internal\\dada92-usb.img",
+      "sha256": "5993bb645712f9aa42b2f0bd4f319125a8d050f6a448e1932c9dd7d0cd89b656",
+      "efi": "18dc8829994670a712f4485c060f38258e29f7d490f1aa523b244bf778fff258",
+      "size": 2236416
+    },
+    "ram": {
+      "img": "internal\\dada92-ram.img",
+      "sha256": "3f76afe36c3af6cafc3db94372dfafaa055bdadedb977d9475d96980a84b8ff8",
+      "efi": "de71a8d87e8f27c201cd00d057d8c1c6789bf47c3871d564c6cb99171a16a49b",
+      "size": 2240512
+    }
+  },
+  "kernel": "0a61fefaae07ce1dff6677272b608828537d0ce4788a6c7df841002659cdb3db",
+  "delta": [
+    "MiniIOMobileFramebuffer.cpo",
+    "RedwoodGPU.cpo",
+    "hakios_dada_cpu.o",
+    "hakios_dada_dpu.o"
+  ],
+  "base_recipes": 1100,
+  "inputs": 1146,
+  "logs": {
+    "verify": "f8a2a017b7beaac2a110a56ffd32674ce590440e509f1ded8bd3a0dc9adc7008",
+    "slots": "46602063332c650dc5f9eed079cb4939a9013e2e75d43f12ff9c4ac5ec04917c",
+    "tests": "3809298b11f4f74c69ceb8aaff333a1548e60d060f7d78d3f39dff8728ee0f64",
+    "gov": "14eac8f07980b928938c1bcf2e6781af606b68b67625688d620145ae6ed0a167",
+    "rows": "2648c3d004273da7e8b20e71ceb105c36520545804c9ba9c562495c6200e5809",
+    "wait": "1d77102dc55c91944ac5c6617b52eda12ec18e9d6be93692f3a59796177c1b01",
+    "gpu": "56d5d609733da8f34985a60315eabd3f1da4790e2cd835e08b49c65480f37d8d"
+  },
+  "apfs_nodes": 847,
+  "booted": false,
+  "reference_slots_v86": [
+    [
+      0,
+      4249878528,
+      12992512
+    ],
+    [
+      1,
+      4263510016,
+      12992512
+    ],
+    [
+      2,
+      4236247040,
+      12992512
+    ]
+  ]
+}

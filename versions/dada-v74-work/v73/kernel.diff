@@ -1,0 +1,255 @@
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -983,10 +983,14 @@
+ el0_synchronous_vector_64_long:
+ #if defined(ARM64_BOARD_CONFIG_BCM2837) && !__ARM_KERNEL_PROTECT__ && !CONFIG_SPTM && !HAS_CONTINUOUS_HWCLOCK && !HAS_APPLE_GENERIC_TIMER
+ 	// Screen the trap number before storing registers or reading exception state.
+-	cmn		w16, #-MACH_ARM_TRAP_ABSTIME
+-	b.eq		Ldada_time_candidate
+-	cmn		w16, #-MACH_ARM_TRAP_CONTTIME
+-	b.ne		Ldada_normal_sync
++#if MACH_ARM_TRAP_ABSTIME != -3 || MACH_ARM_TRAP_CONTTIME != -4
++#error Unexpected ARM time trap numbers
++#endif
++	// Unsigned -4..-3 only. Positive calls take the first branch.
++	cmn		w16, #4
++	b.cc		Ldada_normal_sync
++	cmn		w16, #2
++	b.cs		Ldada_normal_sync
+ Ldada_time_candidate:
+ 	stp		x1, x2, [sp, #-16]!
+ 	mrs		x1, ESR_EL1
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -2481,7 +2481,7 @@
+ 	    ~pset->perfcontrol_cpu_migration_bitmask;
+ 	int pri = MAX(thread->base_pri, thread->sched_pri);
+ 
+-	return pri >= BASEPRI_DEFAULT && pri < 80 &&
++	return idle != 0 && pri >= BASEPRI_DEFAULT && pri < 80 &&
+ 	    hakios_should_promote_running_thread(processor->cpu_id, idle, pri);
+ }
+ #endif
+@@ -5212,7 +5212,7 @@
+ #if defined(ARM64_BOARD_CONFIG_BCM2837)
+ 						extern bool hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri);
+ 						int eff_pri = (thread->base_pri > thread->sched_pri) ? thread->base_pri : thread->sched_pri;
+-						if (!(thread->sched_pri < BASEPRI_RTQUEUES &&
++						if (!((idle_map & ~(1ULL << processor->cpu_id)) != 0 && thread->sched_pri < BASEPRI_RTQUEUES &&
+ 						    hakios_should_override_idle_hint(processor->cpu_id,
+ 						    non_avoided_idle_map != 0 ? non_avoided_idle_map : idle_map, eff_pri))) {
+ 							return processor;
+@@ -5326,7 +5326,7 @@
+ #if defined(ARM64_BOARD_CONFIG_BCM2837)
+ 		extern int hakios_pick_idle_cpu(uint64_t idle_map, int pri, int *rr_cursor);
+ 		int pick_pri = (thread->base_pri > thread->sched_pri) ? thread->base_pri : thread->sched_pri;
+-		cpuid = hakios_pick_idle_cpu(idle_map, pick_pri, &pset->cpu_preferred_last_chosen);
++		cpuid = idle_map ? hakios_pick_idle_cpu(idle_map, pick_pri, &pset->cpu_preferred_last_chosen) : -1;
+ #else
+ 		cpuid = lsb_first(idle_map);
+ #endif
+--- a/osfmk/arm64/hakios_cpu_idle.c
++++ b/osfmk/arm64/hakios_cpu_idle.c
+@@ -292,11 +292,13 @@
+ bool
+ hakios_should_promote_running_thread(int cpu, uint64_t idle_map, int pri)
+ {
+-	int mode = os_atomic_load(&hakios_prime_bias_mode, relaxed);
+-	uint64_t prime_mask = hakios_prime_cpu_mask();
+-
+-	return (idle_map & prime_mask) != 0 && !os_atomic_load(&hakios_sched_panel_dark, relaxed) &&
+-	    hakios_should_override_idle_hint_pure_ex(cpu, idle_map & prime_mask, prime_mask, pri, mode, false);
++	/* Only an idle Prime can be the destination here. */
++	if ((unsigned)cpu >= 64u || !idle_map) return false;
++	const uint64_t prime = hakios_prime_cpu_mask();
++	if (!(idle_map & prime) || (prime & (1ULL << cpu))) return false;
++	const int mode = os_atomic_load(&hakios_prime_bias_mode, relaxed);
++	return hakios_prime_tier_for_pri(pri, mode) > 0 &&
++	    !os_atomic_load(&hakios_sched_panel_dark, relaxed);
+ }
+ 
+ bool hakios_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri);
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -1079,6 +1079,9 @@
+ 	bool gpu_hw_baseline = false;
+ 	uint32_t gpu_pending_windows = 0, gpu_queued_samples = 0, gpu_hw_samples = 0;
+ 	uint32_t cpu_burst[4] = { 0 };
++	uint32_t limited[2] = {0}, top_req[2] = {0}, heavy = 0, gpu_sum = 0;
++	int32_t peak_temp = INT32_MIN;
++	uint32_t first_top[4] = {0};
+ 	uint32_t gpu_down = 0, ticks = 0, busy_shown[4] = { 0 }, gpu_busy_shown = 0, cpu_busy_sum[MAX_CPUS] = { 0 };
+ 	int cluster[MAX_CPUS];
+ 	int32_t temp = INT32_MIN, gpu_temp = INT32_MIN;
+@@ -1158,6 +1161,8 @@
+ 	for (uint32_t d = 0; d < domains; d++) {
+ 		level[d] = dom[d].top_sustained;
+ 		cap[d] = dom[d].top_sustained;
++		/* Preserve first-match semantics even for duplicate OPPs. */
++		while (first_top[d] < cap[d] && dom[d].khz[first_top[d]] < dom[d].khz[cap[d]]) first_top[d]++;
+ 	}
+ 	say("governor policy: CPU dynamic %u, GPU dynamic %u\n", cpu_dynamic != 0, gpu_dynamic != 0);
+ 	say("governor profile: YC uperf performance (10 ms window, margin 1.4x/1.8x, smooth step-down)\n");
+@@ -1321,7 +1326,9 @@
+ 					uint64_t floor_khz = d == 0 ? 768000ull : 1017600ull;
+ 					if (want_khz < floor_khz) want_khz = floor_khz;
+ 				}
+-				while (want < dom[d].top_sustained && dom[d].khz[want] < want_khz) {
++				if (want_khz == dom[d].khz[dom[d].top_sustained]) {
++					want = first_top[d];
++				} else while (want < dom[d].top_sustained && dom[d].khz[want] < want_khz) {
+ 					want++;
+ 				}
+ 				if (!cpu_dynamic) {
+@@ -1449,10 +1456,24 @@
+ 			__atomic_store_n(&g_gov_boost_armed, need_wake ? 1u : 0u, __ATOMIC_RELEASE);
+ 		}
+ 
++		if (!short_sample) {
++			for (uint32_t i = 0; i < domains && i < 2; i++) {
++				limited[i] += cap[i] < dom[i].top_sustained;
++				top_req[i] += dom[i].khz[level[i]] == dom[i].khz[dom[i].top_sustained];
++			}
++			heavy += cpu_memory_native && cpu_memory_level == CPU_MEMORY_HEAVY;
++			gpu_sum += gpu_busy;
++			peak_temp = MAX(peak_temp, temp);
++		}
+ 		if (!short_sample && ++ticks % (2000 / WINDOW_MS) == 0) {
+ 			uint64_t timestamp;
+ 
+ 			absolutetime_to_nanoseconds(now, &timestamp);
++			say("v73 cpu us=%llu n=%u cap0=%u cap1=%u top0=%u top1=%u mem=%u heavy=%u gpu=%u gcap=%u temp10=%d\n",
++			    timestamp / NSEC_PER_USEC, (unsigned)(2000 / WINDOW_MS), limited[0], limited[1], top_req[0], top_req[1],
++			    (unsigned)cpu_memory_native, heavy, gpu_sum / (2000 / WINDOW_MS), gpu_heat_limited, peak_temp);
++			limited[0] = limited[1] = top_req[0] = top_req[1] = heavy = gpu_sum = 0;
++			peak_temp = INT32_MIN;
+ 			say("governor: cpu %u kHz (level %u/%u, busiest %u%%) prime %u kHz (level %u/%u, busiest %u%%); GPU %u MHz "
+ 			    "(cap %u MHz, busiest %u%%, %u queued, %u hardware samples); hottest %d.%d C (sensor %u), the GPU's %d C at_us=%llu\n", dom[0].khz[level[0]], level[0], cap[0],
+ 			    busy_shown[0] / 10, domains > 1 ? dom[1].khz[level[1]] : 0, domains > 1 ? level[1] : 0,
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -277,11 +277,12 @@
+ 	uint64_t hostReadOnlyBytes;
+ 	uint64_t hostFlushedBytes;
+ 	uint64_t flushed;                       /* bytes sent out of the cache */
+-	uint32_t submissions, commands, buffers, surfaces, waits, over;
++	uint32_t submissions, commands, buffers, surfaces, waits, over, maxBO, maxCmd;
+ 	uint32_t fenceZero, fenceZeroExpired, fenceTimed, fenceTimedExpired, cpuPrepExpired;
+ 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
+ 	uint64_t making;                        /* ... and the time it took to make the others */
+ } gGPUStat;
++static uint32_t v73TimedOut, v73PrepBusy;
+ 
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+ static bool
+@@ -1961,12 +1962,13 @@
+ 		IOLog("RedwoodGPU: a submission of %u command buffers in %u buffers: not taken\n", request->nr_cmds, request->nr_bos);
+ 		return kIOReturnBadArgument;
+ 	}
+-	bos = IONew(struct msm_gem_submit_bo, request->nr_bos);
+-	cmds = IONew(struct msm_gem_submit_cmd, request->nr_cmds);
+-	if (bos == NULL || cmds == NULL) {
+-		ret = kIOReturnNoMemory;
+-		goto out;
+-	}
++	/* Both arrays are plain data. Counts have been bounded above. */
++	static_assert(sizeof(*bos) % alignof(struct msm_gem_submit_cmd) == 0, "command alignment");
++	const size_t bytesBO = (size_t)request->nr_bos * sizeof(*bos);
++	const size_t bytesAll = bytesBO + (size_t)request->nr_cmds * sizeof(*cmds);
++	bos = (struct msm_gem_submit_bo *)IOMallocData(bytesAll);
++	if (!bos) return kIOReturnNoMemory;
++	cmds = (struct msm_gem_submit_cmd *)((uint8_t *)bos + bytesBO);
+ 	if (copyin((user_addr_t) request->bos, bos, request->nr_bos * sizeof(*bos)) != 0 ||
+ 	    copyin((user_addr_t) request->cmds, cmds, request->nr_cmds * sizeof(*cmds)) != 0) {
+ 		ret = kIOReturnVMError;
+@@ -1990,7 +1992,7 @@
+ 			struct gpu_buffer * b = buffer(bos[i].handle);
+ 			if (b != NULL && b->surface != NULL) {
+ 				uint32_t f1 = b->surface->drawnOn[1];
+-				if (f1 != 0 && !redwood_gpu_done(f1)) {
++				if (f1 != 0 && f1 != newest_r1 && !redwood_gpu_done(f1)) {
+ 					if (newest_r1 == 0 || (int32_t)(f1 - newest_r1) > 0) {
+ 						newest_r1 = f1;
+ 					}
+@@ -2169,6 +2171,8 @@
+ 	}
+ 	/* every five seconds in which something was submitted: how much, and what it cost here */
+ 	gGPUStat.submissions++;
++	gGPUStat.maxBO = MAX(gGPUStat.maxBO, request->nr_bos);
++	gGPUStat.maxCmd = MAX(gGPUStat.maxCmd, request->nr_cmds);
+ 	gGPUStat.commands += count;
+ 	if (gGPUStat.since == 0) {
+ 		gGPUStat.since = began;
+@@ -2243,17 +2247,18 @@
+ 			    "(%u at most, of 1024), %llu KB lost, %u allocations refused\n", used >> 20, live,
+ 			    largest >> 20, holes, most, lost >> 10, refused);
+ 		}
++		uint64_t v73At;
++		absolutetime_to_nanoseconds(mach_absolute_time(), &v73At);
++		IOLog("v73 gpu us=%llu sub=%u bo=%u cmd=%u waits=%u wait_us=%llu flush_us=%llu timeout=%u prep=%u\n",
++		    v73At / 1000, gGPUStat.submissions, gGPUStat.maxBO, gGPUStat.maxCmd, gGPUStat.waits,
++		    waiting / 1000, flushing / 1000, __atomic_exchange_n(&v73TimedOut, 0u, __ATOMIC_RELAXED),
++		    __atomic_exchange_n(&v73PrepBusy, 0u, __ATOMIC_RELAXED));
+ 		bzero(&gGPUStat, sizeof(gGPUStat));
+ 	}
+ 	IOLockUnlock(gGPULock);
+ 	ret = request->fence != 0 ? kIOReturnSuccess : kIOReturnTimeout;
+ out:
+-	if (bos != NULL) {
+-		IODelete(bos, struct msm_gem_submit_bo, request->nr_bos);
+-	}
+-	if (cmds != NULL) {
+-		IODelete(cmds, struct msm_gem_submit_cmd, request->nr_cmds);
+-	}
++	IOFreeData(bos, bytesAll);
+ 	return ret;
+ }
+ 
+@@ -2386,6 +2391,7 @@
+ 
+ 			bool done = fenceCount == 0 || gpuWaitListLockFree(fences, fenceCount, patience_us);
+ 			if (!done) {
++				if (patience_us) __atomic_fetch_add(&v73PrepBusy, 1u, __ATOMIC_RELAXED);
+ 				ret = kIOReturnBusy;
+ 				if (patience_us == 0 && !(r.cpuPrep.op & MSM_PREP_NOSYNC)) {
+ 					if (gGPUFenceCounters) {
+@@ -2416,6 +2422,7 @@
+ 				}
+ 			}
+ 			if (!gpuWaitLockFree(r.waitFence.fence, patience_us)) {
++				if (patience_us) __atomic_fetch_add(&v73TimedOut, 1u, __ATOMIC_RELAXED);
+ 				if (gGPUFenceCounters) {
+ 					if (patience_us == 0) {
+ 						__atomic_fetch_add(&gGPUStat.fenceZeroExpired, 1u, __ATOMIC_RELAXED);
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -323,6 +323,7 @@
+ 	uint32_t        fStatHeld, fStatLost;   /* swaps that waited for the one before; that gave up waiting */
+ 	uint64_t        fSwapTime;              /* when the last swap was handed over */
+ 	uint32_t        fStatSwapsLate;         /* swaps that came more than a refresh and a quarter after the one before (and no pause) */
++	uint64_t        fStatPeakWait;
+ 	uint64_t        fStatWaiting;           /* how long frames waited for the GPU here */
+ 	struct {
+ 		uint32_t sid, drawn;
+@@ -1618,6 +1619,7 @@
+ 	}
+ 	ready = mach_absolute_time();
+ 	fStatWaiting += ready - began;
++	fStatPeakWait = MAX(fStatPeakWait, ready - began);
+ 	began = ready;
+ 	if (traceStart != 0) {
+ 		redwood_tl("tl: w %u start %llu stale %llu fence %llu\n", swapWord(swap, SWAP_ID),
+@@ -1824,6 +1826,13 @@
+ 			IOLog("MiniIOMobileFramebuffer: the last swap's surface %u: its last GPU submission %u (0: none ever named it)\n",
+ 			    surfaces[0]->sid, surfaces[0]->drawn);
+ 		}
++		uint64_t peakWait, frameAt;
++		absolutetime_to_nanoseconds(fStatPeakWait, &peakWait);
++		absolutetime_to_nanoseconds(mach_absolute_time(), &frameAt);
++		IOLog("v73 frame us=%llu frames=%u avg_us=%llu peak_us=%llu late=%u lost=%u stale=%u shown=%u\n",
++		    frameAt / 1000, fStatFrames, waiting / fStatFrames / 1000, peakWait / 1000,
++		    fStatSwapsLate, fStatLost, fStatStale, fStatStaleShown);
++		fStatPeakWait = 0;
+ 		fStatSwapsLate = fStatStale = fStatStaleShown = 0;
+ 		/*
+ 		 * The last swap as it came, every five seconds rather than for the first eight: the

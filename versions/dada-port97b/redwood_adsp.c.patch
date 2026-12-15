@@ -1,0 +1,18 @@
+--- a/redwood_adsp.c
++++ b/redwood_adsp.c
+@@ -1471,7 +1471,15 @@
+ 		r->x[client] = vote_x > BCM_VOTE_MASK ? BCM_VOTE_MASK : vote_x;
+ 		r->y[client] = vote_y > BCM_VOTE_MASK ? BCM_VOTE_MASK : vote_y;
+ 		r->keepalive = r->keepalive || keepalive;
++		/* ACV is a set of flags, not an additive throughput request.
++		 * Two independent ON votes must not turn bit 0 into bit 1. */
++		bool flags_only = strcmp(name, "ACV") == 0;
+ 		for (unsigned c = 0; c < HAKIOS_RPMH_CLIENTS; c++) {
++			if (flags_only) {
++				x |= r->x[c];
++				y |= r->y[c];
++				continue;
++			}
+ 			x += r->x[c];
+ 			y = r->y[c] > y ? r->y[c] : y;
+ 		}

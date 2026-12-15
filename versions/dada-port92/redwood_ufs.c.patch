@@ -1,0 +1,42 @@
+--- a/redwood_ufs.c
++++ b/redwood_ufs.c
+@@ -167,6 +167,14 @@
+ #define UFS_PAGE           0x4000UL
+ #define UFS_TIMEOUT_MS     20000        /* core 0 answers in well under a second; this is for a dead loader */
+ 
++static inline void
++ufs_signal_core0_sgi2(void)
++{
++	if ((__builtin_arm_rsr64("ICC_SRE_EL1") & 1ULL) != 0ULL) {
++		__builtin_arm_wsr64("ICC_SGI1R_EL1", (2ULL << 24) | 1ULL);
++		__asm__ volatile ("isb" ::: "memory");
++	}
++}
+ static volatile struct loader_block *ufs_page;
+ /* The old loader also uses v3 but leaves these lines padded. Require a positive capability. */
+ static uint32_t core0_idle_cap;
+@@ -438,7 +446,10 @@
+ 	ufs_page->ask.op = op;
+ 	__asm__ volatile ("dmb sy" ::: "memory");
+ 	ufs_page->ask.request = seq;
+-	__asm__ volatile ("dmb sy" ::: "memory");
++	__asm__ volatile ("dsb sy\nsev" ::: "memory");
++	if (redwood_ufs_core0_is_suspended()) {
++		ufs_signal_core0_sgi2();
++	}
+ 
+ 	started = mach_absolute_time();
+ 	while (ufs_page->answer.answered != seq) {
+@@ -453,7 +464,11 @@
+ 			continue;
+ 		}
+ 		IOSleep(1);
+-		if (++waited_ms > UFS_TIMEOUT_MS) {
++		if (++waited_ms == 5 && core0_has_idle_mailbox() &&
++		    ufs_page->loader_native.core0_idle_mode != 0u && ufs_page->answer.answered != seq) {
++			ufs_signal_core0_sgi2();
++		}
++		if (waited_ms > UFS_TIMEOUT_MS) {
+ 			/* no answer: the loader is gone or stuck; nothing more is asked of it */
+ 			printf("ufs: no answer from the loader to request %u in %u s: the storage is off from now on\n",
+ 			    seq, UFS_TIMEOUT_MS / 1000);

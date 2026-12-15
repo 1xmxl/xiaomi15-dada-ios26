@@ -1,0 +1,50 @@
+--- a/bsd/dev/redwood_adsp.c
++++ b/bsd/dev/redwood_adsp.c
+@@ -883,7 +883,8 @@
+ 	if (cmd_db == NULL) {
+ 		cmd_db = (const struct cmd_db_header *)ml_io_map_unmappable(CMD_DB_PHYS, CMD_DB_SIZE, VM_WIMG_WCOMB);
+ 	}
+-	if (!(cmd_db->magic[0] == 0xdb && cmd_db->magic[1] == 0x30 && cmd_db->magic[2] == 0x03 && cmd_db->magic[3] == 0x0c)) {
++	if (cmd_db == NULL || !(cmd_db->magic[0] == 0xdb && cmd_db->magic[1] == 0x30 &&
++	    cmd_db->magic[2] == 0x03 && cmd_db->magic[3] == 0x0c)) {
+ 		printf("adsp: %u: the boot loader's command database is not there\n", step);
+ 		return -1;
+ 	}
+@@ -1011,7 +1012,8 @@
+ 	if (cmd_db == NULL) {
+ 		cmd_db = (const struct cmd_db_header *)ml_io_map_unmappable(CMD_DB_PHYS, CMD_DB_SIZE, VM_WIMG_WCOMB);
+ 	}
+-	if (!(cmd_db->magic[0] == 0xdb && cmd_db->magic[1] == 0x30 && cmd_db->magic[2] == 0x03 && cmd_db->magic[3] == 0x0c)) {
++	if (cmd_db == NULL || !(cmd_db->magic[0] == 0xdb && cmd_db->magic[1] == 0x30 &&
++	    cmd_db->magic[2] == 0x03 && cmd_db->magic[3] == 0x0c)) {
+ 		return false;
+ 	}
+ 	memcpy(id, name, MIN(strlen(name), sizeof(id)));  /* (8 characters, not NUL-terminated: "mmcx.lvl") */
+@@ -4738,10 +4740,7 @@
+ 	uint32_t on = 0;
+ 	thread_t thread;
+ 
+-	PE_parse_boot_argn("adsp_step", &last_step, sizeof(last_step));
+-	if (last_step == 0 && (!PE_parse_boot_argn("adsp", &on, sizeof(on)) || on != 1)) {
+-		return;
+-	}
++	/* Dada's radio and governor can use RPMh without starting the audio DSP. */
+ 	if (option("dadaadsp")) {
+ 		dada = true;
+ 		smem_phys = 0x81d00000UL;
+@@ -4751,6 +4750,15 @@
+ 		ipcc.phys = 0x00406000;
+ 		rsc.phys = 0x16520000;
+ 		glink.channel[CHANNEL_APR].name = "adsp_apps";     /* GPR, AudioReach's */
++	}
++	PE_parse_boot_argn("adsp_step", &last_step, sizeof(last_step));
++	if (last_step == 0 && (!PE_parse_boot_argn("adsp", &on, sizeof(on)) || on != 1)) {
++		if (dada) {
++			printf("dada_rpmh_without_adsp\n");
++		}
++		return;
++	}
++	if (dada) {
+ 		printf("adsp: the Xiaomi 15's (dada) audio DSP: its addresses and its companion image (dadaadsp=1)\n");
+ 	} else if (pe_arm_get_soc_base_phys() != REDWOOD_SOC_BASE) {
+ 		printf("adsp: adsp=1 and adsp_step=N are for the phone's audio DSP, and this is not the phone\n");

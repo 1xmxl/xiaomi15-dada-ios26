@@ -1,0 +1,20 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -233,7 +233,7 @@
+ #define MSM_SUBMIT_FENCE_FD_OUT 0x20000000
+ 
+ #define GPU_BUFFERS             8192            /* a client's, at most */
+-#define GPU_BUFFER_MAX          (256u << 20)
++#define GPU_BUFFER_MAX          (512u << 20)
+ #define GPU_SUBMIT_CMDS         128
+ #define GPU_SUBMIT_BOS          8192
+ #define GPU_SUBMIT_BO_TRACK     0x8000u         /* a submission's buffer flag (Turnip's darwin transport): named for the surface's
+@@ -246,7 +246,7 @@
+ static bool gGPUReported;
+ static TUNABLE(uint32_t, gGPUFencePollFast, "gpu_fence_poll_fast", 1);
+ static TUNABLE(uint32_t, gGPUWaitSpinUs, "gpu_wait_spin_us", 250);
+-static TUNABLE(uint32_t, gGPUFenceUptime, "gpu_fence_uptime", 0);
++static TUNABLE(uint32_t, gGPUFenceUptime, "gpu_fence_uptime", 1);
+ static TUNABLE(uint32_t, gGPUFenceClockTrace, "gpu_fence_clock_trace", 0);
+ static TUNABLE(uint32_t, gGPUFenceCounters, "gpu_fence_counters", 0);
+ static TUNABLE(uint32_t, gGPUHostReadOnlyCache, "gpu_host_ro_cache", 1);

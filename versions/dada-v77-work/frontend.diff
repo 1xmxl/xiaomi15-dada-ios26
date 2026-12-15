@@ -1,0 +1,178 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -11,7 +11,7 @@
+ #import <objc/runtime.h>
+ #import <objc/message.h>
+ #include "NativeRenderServer.h"
+-#include "DAG75.hpp"
++#include "Specialize77.hpp"
+ #include <os/log.h>
+ #include <algorithm>
+ #include <array>
+@@ -734,7 +734,10 @@
+  NBShaderCacheHeader header;
+  if(file.length<sizeof header)return false;
+  memcpy(&header,file.bytes,sizeof header);
+- if(header.magic!=kNBShaderCacheMagic || !header.metallibBytes || sizeof header+header.warningBytes+header.metallibBytes!=file.length)return false;
++ if(header.magic!=kNBShaderCacheMagic || !header.metallibBytes ||
++    header.warningBytes>file.length-sizeof header ||
++    header.metallibBytes!=file.length-sizeof header-header.warningBytes ||
++    file.length-sizeof header>UINT32_MAX)return false;
+  const uint8_t *payload=(const uint8_t *)file.bytes+sizeof header;
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(payload,(CC_LONG)(header.warningBytes+header.metallibBytes),digest);
+@@ -837,11 +840,16 @@
+     if(((const load_command *)command)->cmd==LC_UUID){memcpy(compilerUuid,((const uuid_command *)command)->uuid,16);break;}
+   }
+  });
++ if(request.size()>UINT32_MAX){*failure=@"Metal request too large";return nil;}
+  if(!service){*failure=@"the system's Metal compiler (MTLCompiler.framework) is not available";return nil;}
++ if(type==15 && memcmp(compilerUuid,spec77::compiler,16)){
++  *failure=@"Metal specialization layout has not been verified for this compiler";return nil;
++ }
+  NSString *cachedName=shaderCacheName(compilerUuid,type,request);
+  NSString *cached=shaderCachePath(cachedName);
+  NSData *kept=nil;NSString *keptWarnings=nil;
+- if(shaderCacheRead(cached,cachedName,&kept,&keptWarnings)) {
++ if(shaderCacheRead(cached,cachedName,&kept,&keptWarnings) &&
++    (type!=15||spec77::bitcode((const uint8_t*)kept.bytes,kept.length))) {
+   gCompileCached++;
+   *warnings=keptWarnings;*failure=nil;
+   return kept;
+@@ -854,6 +862,14 @@
+   const uint64_t compileBegan=nowUs();
+   onLargeStack(^{build(service,nullptr,type,request.data(),request.size(),^(int32_t status,const void *reply,size_t length,const char *why) {
+    called=true;
++   if(type==15) {
++    size_t off=0,n=0;
++    if(status || !spec77::reply((const uint8_t*)reply,length,off,n)) {
++     message=why&&*why?@(why):[NSString stringWithFormat:@"Metal specialization reply rejected (status %d)",status];
++     return;
++    }
++    metallib=[NSData dataWithBytes:(const uint8_t*)reply+off length:n];return;
++   }
+    uint32_t header=0,warning=0;
+    if(reply && length>=16){memcpy(&header,(const uint8_t *)reply+8,4);memcpy(&warning,(const uint8_t *)reply+12,4);}
+    if(status || !reply || length<16 || (uint64_t)header+warning>length) {
+@@ -1683,8 +1699,7 @@
+ @implementation NBDAGFunction
+ @end
+ @interface MTLFunctionConstantValues (NBDAGScript)
+-- (dispatch_data_t)newConstantScriptForFunction:(id)function name:(NSString *)name
+-   specializedName:(NSString *)specialized errorMessage:(NSString **)message;
++- (void *)serializedConstantDataForFunction:(id)function dataSize:(NSUInteger *)size errorMessage:(NSString **)message;
+ @end
+ @interface NBFunctionAttribute : NSObject
+ @property(nonatomic,copy) NSString *name;
+@@ -1986,12 +2001,16 @@
+ }
+ // Read the same metadata as Metal for stitchable functions, including functions
+ // which have no runtime pipeline handle. The compiler consumes dispatch data.
+-static NSData *dagConstantScript(NBFunction *fn,const dag75::Input &in,NSString **why) {
++static NSData *specializeBeforeStitching(NBFunction *fn,const dag75::Input &in,NSString **why) {
+  NSString *source=fn.sourceName?:fn.name;
+- NSString *alias=[source isEqualToString:fn.name]?nil:fn.name;
+- if(!in.constants.size() && !alias)return nil;
++ if(!in.constants.size() && [source isEqualToString:fn.name])return nil;
++ if(!source.length || !fn.name.length || !source.UTF8String || !fn.name.UTF8String ||
++    strlen(source.UTF8String)!=[source lengthOfBytesUsingEncoding:NSUTF8StringEncoding] ||
++    strlen(fn.name.UTF8String)!=[fn.name lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) {
++  *why=@"invalid DAG function name";return nil;
++ }
+  MTLFunctionConstantValues *values=fn.constantValues?:[MTLFunctionConstantValues new];
+- if(!methodABI(values,@selector(newConstantScriptForFunction:name:specializedName:errorMessage:),"@48@0:8@16@24@32^@40")) {
++ if(!methodABI(values,@selector(serializedConstantDataForFunction:dataSize:errorMessage:),"^v40@0:8@16^Q24^@32")) {
+   *why=@"Metal function constant script ABI unavailable";return nil;
+  }
+  NSMutableArray *constants=[NSMutableArray arrayWithCapacity:in.constants.size()];
+@@ -2005,12 +2024,20 @@
+  }
+  NBDAGFunction *view=[NBDAGFunction new];view.name=source;view.functionConstants=constants;
+  NSString *message=nil;
+- dispatch_data_t script=[values newConstantScriptForFunction:view name:source specializedName:alias errorMessage:&message];
+- if(!script) {*why=message?:[NSString stringWithFormat:@"Metal constant script unavailable for %@",source];return nil;}
+- const void *p=nullptr;size_t n=0;
+- __attribute__((objc_precise_lifetime)) dispatch_data_t mapped=dispatch_data_create_map(script,&p,&n);
+- if(!mapped || !p || !n || n>UINT32_MAX) {*why=@"invalid Metal function constant script";return nil;}
+- return [NSData dataWithBytes:p length:n];
++ NSUInteger n=0;
++ void *bytes=[values serializedConstantDataForFunction:view dataSize:&n errorMessage:&message];
++ if(!bytes){*why=message?:@"Metal constant serialization failed";return nil;}
++ std::vector<uint8_t> req;
++ bool ok=n<=UINT32_MAX && spec77::packed((const uint8_t*)bytes,n,in,constantBytes) &&
++         spec77::request(req,in,source.UTF8String,fn.name.UTF8String,(const uint8_t*)bytes,n);
++ free(bytes);
++ if(!ok){*why=@"invalid constant values or function bitcode";return nil;}
++ NSString *warnings=nil,*failure=nil;
++ NSData *result=codeGenRequest(15,req,&warnings,&failure);
++ if(!result||!spec77::bitcode((const uint8_t*)result.bytes,result.length)){
++  *why=failure?:@"Metal specialization returned no bitcode";return nil;
++ }
++ return result;
+ }
+ // Each entry of a metallib's function list, in file order, as its name and TYPE (-1: none); false for a list that is not well formed.
+ static bool forEachLibraryEntry(NBLibrary *library,const std::function<bool(const std::string &,int)> &visit) {
+@@ -5409,10 +5436,13 @@
+  }
+  word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
+  word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
+- NSMutableArray<NSData *> *scripts=[NSMutableArray array];
++ // The function array keeps all library storage alive for this request.
++ // Keep independent cursors. Repeated functions may have different values.
++ std::unordered_map<const uint8_t *,dag75::Directory> dirs;
++ unsigned long specializedCount=0;
+  auto refuse=[&](NSString *reason)->id<MTLLibrary> {
+   ++gStitchFailed;
+-  noteProblem([NSString stringWithFormat:@"v75 DAG input: %@",reason]);
++  noteProblem([NSString stringWithFormat:@"v77 DAG input: %@",reason]);
+   if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure
+                                   userInfo:@{NSLocalizedDescriptionKey:reason}];
+   return nil;
+@@ -5422,7 +5452,8 @@
+   NBFunction *fn=(NBFunction *)function;
+   dag75::Input in;
+   NSString *source=fn.sourceName?:fn.name;
+-  if(!dag75::find(fn.library.bytes,fn.library.length,source.UTF8String,in)) {
++  const uint8_t *file=fn.library.bytes;
++  if(!file || !dirs[file].lookup(file,fn.library.length,source.UTF8String,in)) {
+    // Older containers without per-entry metadata still support the plain path.
+    if(fn.constantValues || ![source isEqualToString:fn.name])
+     return refuse([NSString stringWithFormat:@"cannot read metadata for %@",source]);
+@@ -5432,26 +5463,25 @@
+    continue;
+   }
+   NSString *why=nil;
+-  NSData *script=dagConstantScript(fn,in,&why);
++  NSData *specialized=specializeBeforeStitching(fn,in,&why);
+   if(why)return refuse(why);
+-  if(script)[scripts addObject:script];
+-  if(!dag75::append(request,0x62697463,in.code,in.size))return refuse(@"invalid DAG bitcode size");
+- }
+- word(0x6e756d73 /* 'nums' */);word((uint32_t)scripts.count);
+- for(NSData *script in scripts)
+-  if(!dag75::append(request,0x61736372 /* 'ascr' */,(const uint8_t*)script.bytes,script.length))
+-   return refuse(@"invalid DAG constant script size");
+- word(0x7074666d /* 'ptfm' */);word(0);word(0x61726964 /* 'arid' */);word(0);
+- if(scripts.count) {
++  if(specialized)++specializedCount;
++  if(!dag75::append(request,0x62697463,specialized?(const uint8_t*)specialized.bytes:in.code,
++                    specialized?specialized.length:in.size))return refuse(@"invalid DAG bitcode size");
++ }
++ // The ascr field expects a stitching graph (AIRS), never an AIRC constant script.
++ word(0x6e756d73);word(0);
++ word(0x7074666d);word(0);word(0x61726964);word(0);
++ if(specializedCount) {
+   static std::atomic<unsigned> reports{0};
+-  if(reports.fetch_add(1)<4)NBLOG(@"v75 DAG functions=%lu scripts=%lu",(unsigned long)functions.count,(unsigned long)scripts.count);
++  if(reports.fetch_add(1)<4)NBLOG(@"v77 DAG functions=%lu specialized=%lu",(unsigned long)functions.count,specializedCount);
+  }
+  NSString *warnings=nil,*failure=nil;
+  NSData *metallib=codeGenRequest(14,request,&warnings,&failure);
+  if(!metallib) {
+   gStitchFailed++;
+   if(!failure)failure=@"Metal DAG compiler returned no library";
+-  NBLOG(@"native-metal: stitched library: %@ (v75 functions=%lu scripts=%lu)",[failure substringToIndex:MIN(failure.length,(NSUInteger)300)],(unsigned long)functions.count,(unsigned long)scripts.count);
++  NBLOG(@"native-metal: stitched library: %@ (v77 functions=%lu specialized=%lu)",[failure substringToIndex:MIN(failure.length,(NSUInteger)300)],(unsigned long)functions.count,specializedCount);
+   noteProblem([@"stitched library: " stringByAppendingString:[failure substringToIndex:MIN(failure.length,(NSUInteger)120)]]);
+   if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure userInfo:@{NSLocalizedDescriptionKey:failure}];
+   return nil;

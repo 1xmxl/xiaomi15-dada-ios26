@@ -1,0 +1,20 @@
+{
+  "complete": false,
+  "release_ready": false,
+  "device_tested": false,
+  "radio_enabled": false,
+  "sha256": "8f84e3e0c238b6082be7e0fa84d0914b048ba6f2488e0e1b3e96741fe48eecb7",
+  "kernel": "346b300085c9a930f0885e64a8a55dcec72ea9c31c56862c15ef7941056fdc14",
+  "ramdisk": "6a7bcea1309762b03722382dd6d251235c4c17044d2f3b0f55cabb930d56febe",
+  "nodes": 847,
+  "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797245320 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 dada_gpt_check=1",
+  "parent": "513b675404448c5462de39d5061df0ad85b10b3179b71a1d2980d2eb226c7f9d",
+  "components": {
+    "/LaunchDaemons/com.redwood.metal-primer.plist": "5951c1abf916498e96e10b51fde818e758d42f5add1a9a3d0296e69911d6b4a2",
+    "/bin/redwood-metal-primer": "5ce6f8a493c3b6cc8efb044e594eeab1702909916408dab9d698b1efe40abaf7",
+    "/lib/NativeAdrenoMetal.clients": "313017035c3135b12f4300d2ff73844fbfcecfa5389502137a0dfe66cfc2609e",
+    "/lib/NativeAdrenoMetal.primelist": "284872073443d8b25fa321f733cac09d84895b9074a14bf41ccfbf358b7713a4",
+    "/lib/RedwoodMetal.bundle/RedwoodMetal": "a494caca64d3299def2580966fe7c1f63e6c72ff8785ce2308acb0d1d4c35547",
+    "/lib/RedwoodMetal.bundle/libvulkan_freedreno.dylib": "c2f3fca1a207491fcedf4c0d1ebbd26af5a2ca5543d1089143b8903072c31cee"
+  }
+}

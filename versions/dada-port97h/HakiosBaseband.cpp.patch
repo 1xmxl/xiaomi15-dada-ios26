@@ -1,0 +1,47 @@
+--- a/HakiosBaseband.cpp
++++ b/HakiosBaseband.cpp
+@@ -982,6 +982,7 @@
+ 	uint32_t                      d97d_writes;
+ 	uint32_t                      d97d_success_mask;
+ 	uint32_t                      d97f_remaining, d97f_requests, d97f_chunks, d97f_done, d97f_error;
++	uint32_t                      d97h_policy[9];
+ 	bool                          d97e_registered;
+ 	bool                          d97g_wait_qmux, d97g_matched;
+ 	uint32_t                      d97g_early, d97g_bad_svc, d97g_physical, d97g_route;
+@@ -1769,6 +1770,17 @@
+ 				rerr = (uint16_t)((uint16_t)stage->host[0][18] |
+ 				    ((uint16_t)stage->host[0][19] << 8));
+ 			}
++			/* Count selected messages only. No SIM identifiers, APNs or TLVs. */
++			uint32_t *cnt = g_bb->d97h_policy;
++			if (data[4] == HAKIOS_BB_SVC_UIM && rmsg == 0x38U) cnt[0]++;
++			if (data[4] == HAKIOS_BB_SVC_UIM && rmsg == 0x46U) cnt[1]++;
++			if (data[4] == HAKIOS_BB_SVC_DSD && rmsg == 0x4EU) cnt[2]++;
++			if (data[4] == HAKIOS_BB_SVC_WDS && rmsg == 0xC8U) cnt[3]++;
++			if (data[4] == HAKIOS_BB_SVC_COEX && !rerr) cnt[4]++;
++			if (data[4] == HAKIOS_BB_SVC_NAS && rmsg == 0x33U) cnt[rdir ? 5 : 6]++;
++			if (data[4] == HAKIOS_BB_SVC_DMS && rmsg == 0x2EU &&
++			    r.evt_ms_kind == HAKIOS_BB_MS_DMS_SET_OP_MODE && r.evt_ms_a == 4U) cnt[7]++;
++			if (data[4] == HAKIOS_BB_SVC_UIM && rmsg == 0x6EU) cnt[8]++;
+ 			bb_recent_qmi_push(&g_bb->recent_qmi, rdir, data[4], data[5], data[6], rmsg, rerr);
+ 		}
+ 		if (r.uim_prov_fired != 0U && g_bb->uim_prov_cb != nullptr) {
+@@ -4022,6 +4034,8 @@
+ 	unsigned image = g_bb->pbl_image_sent ? 1U : 0U;
+ 	unsigned sahara = (unsigned)g_bb->sahara.phase;
+ 	const bb_channel_queue *q = &g_bb->ch[HAKIOS_BB_CH_SAHARA];
++	uint32_t policy[9];
++	memcpy(policy, g_bb->d97h_policy, sizeof(policy));
+ 	unsigned match = g_bb->d97g_matched, blocked = g_bb->d97g_early;
+ 	unsigned bad = g_bb->d97g_bad_svc, remote = g_bb->d97g_physical, route = g_bb->d97g_route;
+ 	unsigned assigned = g_bb->d97g_assigned, forwarded = g_bb->d97g_forwarded;
+@@ -4034,6 +4048,9 @@
+ 	unsigned hellos = g_bb->d97d_hellos, retries = g_bb->d97d_reopens, pops = g_bb->d97d_pops;
+ 	unsigned last = g_bb->sahara.last_cmd, owned = q->owner ? 1U : 0U;
+ 	IOLockUnlock(g_bb->lock);
++	snprintf(line, sizeof(line), "D97h policy phase=%u prov=%u slot=%u dds=%u attach=%u coex=%u nas_local=%u nas_route=%u reset=%u map=%u\n",
++	    phase, policy[0], policy[1], policy[2], policy[3], policy[4], policy[5], policy[6], policy[7], policy[8]);
++	loader_log_line(line);
+ 	snprintf(line, sizeof(line), "D97g qmux phase=%u matched=%u blocked=%u bad_svc=%u remote=%u route=%u assigned=%u forwarded=%u\n",
+ 	    phase, match, blocked, bad, remote, route, assigned, forwarded);
+ 	loader_log_line(line);

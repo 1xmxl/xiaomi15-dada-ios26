@@ -1,0 +1,18 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer InputWords { uint input_words[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer OutputWords { uint output_words[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Configuration { uint rounds; };
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    uint word = input_words[index];
+    for (uint round = 0; round < rounds; ++round) {
+        word ^= word >> 16;
+        word *= 2146121005u;
+        word ^= word >> 15;
+        word += round;
+    }
+    output_words[index] = word;
+}

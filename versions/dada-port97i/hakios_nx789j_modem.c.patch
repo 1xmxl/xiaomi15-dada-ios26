@@ -1,0 +1,280 @@
+--- a/hakios_nx789j_modem.c
++++ b/hakios_nx789j_modem.c
+@@ -11224,6 +11224,11 @@
+ 
+ struct mpss_m1_ctx {
+ 	struct d96i_probe d96i;
++	struct {
++		uint32_t enabled, pending, queried, invalid, other, primary, skipped, peer, dms;
++		uint64_t expires, deadline;
++		bool authorised;
++	} d97i;
+ 	struct mpss_gl_ctx       gl;
+ 	struct mpss_qmi_sess     qmi;
+ 	struct hakios_fat16_vol  fat;
+@@ -11948,7 +11953,10 @@
+ static void
+ m1_bb_uim_prov_cb(__unused void *opaque, __unused uint8_t slot, __unused uint8_t session_type)
+ {
+-	__atomic_store_n(&mpss_bb_uim_prov_req, 1U, __ATOMIC_RELEASE);
++	/* OR preserves a conflicting primary map received in the same drain. */
++	uint32_t flags = (session_type == 0xffU || slot == 0xffU) ? 4U :
++	    (session_type != QMI_UIM_SESS_TYPE_GW_PRI ? (slot == 1U ? 2U : 8U) : (slot == 1U ? 1U : 2U));
++	(void)__atomic_fetch_or(&mpss_bb_uim_prov_req, flags, __ATOMIC_RELEASE);
+ 	mpss_m1_wake();
+ }
+ 
+@@ -12451,6 +12459,79 @@
+ 	qmi_handle_dms_resp(q, msg_id, tlvs, tlv_len);
+ }
+ 
++static bool mpss_m4_ipa_is_data_ready(const struct mpss_m1_ctx *ctx);
++
++static void
++d97i_cancel(struct mpss_m1_ctx *ctx)
++{
++	ctx->d97i.pending = 0U;
++	ctx->d97i.authorised = false;
++	ctx->d97i.expires = 0;
++	ctx->d97i.peer = 0;
++	ctx->d97i.dms = 0;
++	(void)__atomic_exchange_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_ACQ_REL);
++}
++
++static bool
++d97i_online(struct mpss_m1_ctx *ctx, uint64_t now)
++{
++	struct mpss_qmi_sess *q = &ctx->qmi;
++	return ctx->d97i.enabled && ctx->probe_mode == 5U && !ctx->m2_enabled &&
++	    ctx->bb_bridge_active && ctx->bb_ready_gate.published &&
++	    ctx->m2.uim.prov_enabled && !ctx->m2_prov_attempted_ever &&
++	    !ctx->m2.uim.prov_attempted && !ctx->m2.dms_lpm_sent &&
++	    ctx->gl.open && !ctx->gl.broken && now < ctx->d97i.deadline &&
++	    !__atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) &&
++	    q->dms_found && q->uim_found && !q->uim_node && !q->dms_node &&
++	    q->dms_port && q->uim_port && q->dms_op_mode == 0 &&
++	    !ctx->dms_hw_restricted && ctx->dpm_opened &&
++	    ctx->efs_ready && hakios_bb_efs_ready() && mpss_m4_ipa_is_data_ready(ctx);
++}
++
++/* On the MPSS worker only. One fresh read per explicit map, at most
++ * three reads. The existing activation path is still once per boot. */
++static void
++d97i_step(struct mpss_m1_ctx *ctx, uint64_t now, uint32_t flags)
++{
++	if (!ctx->d97i.enabled || ctx->m2_prov_attempted_ever) return;
++	if (flags & 4U) ctx->d97i.invalid++;
++	if (flags & 10U) ctx->d97i.other++;
++	if (flags & 1U) ctx->d97i.primary++;
++	if ((flags & 6U) || now >= ctx->d97i.deadline) {
++		d97i_cancel(ctx);
++		return;
++	}
++	if (ctx->d97i.pending && now >= ctx->d97i.expires) {
++		ctx->d97i.skipped++;
++		ctx->d97i.pending = 0;
++	}
++	if ((flags & 1U) && !ctx->d97i.pending && ctx->d97i.queried < 3U) {
++		ctx->d97i.pending = 1U;
++		ctx->d97i.expires = now + 5000U;
++	}
++	if (ctx->d97i.pending != 1U || !d97i_online(ctx, now)) return;
++	ctx->d97i.peer = ctx->qmi.uim_port;
++	ctx->d97i.dms = ctx->qmi.dms_port;
++	uint16_t txn = (uint16_t)(0x2110U + ++ctx->d97i.queried);
++	ctx->d97i.pending = txn;
++	ctx->d97i.expires = now + 2000U;
++	uint8_t pkt[7];
++	int rc = m1_send_qmi(m1_cb_qmi_tx, ctx, QRTR_LOCAL_PORT_UIM, 0U, ctx->d97i.peer,
++	    QMI_FLAG_REQ, txn, QMI_UIM_GET_CARD_STATUS, pkt, sizeof(pkt));
++	if (rc) { ctx->d97i.pending = 0U; ctx->d97i.skipped++; }
++	say("D97i fresh read=%u rc=%d\n", ctx->d97i.queried, rc);
++}
++
++static void
++d97i_status(struct mpss_m1_ctx *ctx, unsigned phase)
++{
++	struct mpss_m2_uim_state *u = &ctx->m2.uim;
++	say("D97i status phase=%u enabled=%u primary=%u other=%u invalid=%u reads=%u skipped=%u attempted=%u response=%u result=%d error=%d gate=%u\n",
++	    phase, ctx->d97i.enabled, ctx->d97i.primary, ctx->d97i.other, ctx->d97i.invalid,
++	    ctx->d97i.queried, ctx->d97i.skipped, (unsigned)u->prov_attempted,
++	    (unsigned)u->prov_resp_rx, u->prov_res, u->prov_err, (unsigned)u->last_prov_decision);
++}
++
+ static void
+ mpss_m2_uim_maybe_provision(struct mpss_m1_ctx *ctx)
+ {
+@@ -12468,6 +12549,8 @@
+ 	if (ctx->m2_enabled && !ctx->bb_bridge_active &&
+ 	    (!ctx->dpm_opened || !ctx->efs_ready || !hakios_bb_efs_ready() || ctx->qmi.dms_op_mode != 0 ||
+ 	    ctx->dms_hw_restricted || ctx->m2.dms_lpm_sent)) return;
++	if (ctx->bb_bridge_active && (!ctx->d97i.authorised || !d97i_online(ctx, now_ms()) ||
++	    (__atomic_load_n(&mpss_bb_uim_prov_req, __ATOMIC_ACQUIRE) & 6U))) return;
+ 	dec = mpss_m2_uim_eval_prov(u);
+ 	if (dec != u->last_prov_decision) {
+ 		u->last_prov_decision = dec;
+@@ -12506,6 +12589,30 @@
+ 	if (!q->uim_found || src_node != q->uim_node || src_port != q->uim_port) {
+ 		return;
+ 	}
++	if (ctx->bb_bridge_active && msg_id == QMI_UIM_GET_CARD_STATUS &&
++	    flags == QMI_FLAG_RESP && txn >= 0x2111U && txn <= 0x2113U) {
++		if (ctx->d97i.pending != txn) return;
++		ctx->d97i.pending = 0;
++		uint64_t now = now_ms();
++		uint16_t err = 0U;
++		if (now >= ctx->d97i.expires || !d97i_online(ctx, now) ||
++		    ctx->d97i.peer != src_port || ctx->d97i.dms != q->dms_port ||
++		    !m2_validate_tlv_stream(tlvs, tlv_len, true, NULL, &err) || err ||
++		    !mpss_m2_uim_parse_card_status(tlvs, tlv_len, false, &u->card) ||
++		    !u->card.valid || !u->card.n_gw_roles || u->card.idx_gw_sec == 0U ||
++		    u->card.slot0_num_apps != 1U) {
++			memset(&u->card, 0, sizeof(u->card));
++			ctx->d97i.skipped++;
++			return;
++		}
++		u->status_rx_cnt++;
++		ctx->d97i.authorised = true;
++		mpss_m2_uim_maybe_provision(ctx);
++		ctx->d97i.authorised = false;
++		memset(u->card.slot0_first_usim.aid, 0, sizeof(u->card.slot0_first_usim.aid));
++		memset(u->card.gw_pri_app.aid, 0, sizeof(u->card.gw_pri_app.aid));
++		return;
++	}
+ 	if (msg_id == QMI_UIM_EVENT_REG && flags == QMI_FLAG_RESP) {
+ 		uint16_t res = 0U, err = 0U;
+ 		bool ok = m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err);
+@@ -12519,7 +12626,7 @@
+ 		if (!u->prov_attempted || !u->prov_txn || txn != u->prov_txn || u->prov_resp_rx) {
+ 			return;
+ 		}
+-		if (!m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err) && !res) {
++		if ((!m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err) && !res) || (!res && err)) {
+ 			say("D97 malformed radio response dropped\n");
+ 			return;
+ 		}
+@@ -12528,7 +12635,10 @@
+ 		u->prov_err = (int32_t)err;
+ 		say("mpss-m2:   UIM CHANGE_PROVISIONING_SESSION resp: res=%u err=%u%s\n",
+ 		    res, err, res != 0U ? " (failed, NOT retrying)" : " (OK -> refreshing card status)");
+-		if (res == 0U) {
++		if (res == 0U && (!ctx->bb_bridge_active ||
++		    (ctx->bb_ready_gate.published && ctx->m2.uim.prov_enabled &&
++		     !__atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) &&
++		     now_ms() < ctx->d97i.deadline))) {
+ 			qmi_send_empty_req(&ctx->gl, QRTR_LOCAL_PORT_UIM, q->uim_node, q->uim_port,
+ 			    0x2101U, QMI_UIM_GET_CARD_STATUS);
+ 		}
+@@ -13608,6 +13718,7 @@
+ 	if ((chg & MPSS_BB_PASSIVE_CHG_DMS_OP) != 0U) {
+ 		int32_t prev_op = q->dms_op_mode;
+ 		q->dms_op_mode = obs->dms_op_mode;
++		if (q->dms_op_mode != 0) d97i_cancel(ctx);
+ 		q->dms_ok_mask |= (1U << 3);
+ 		if (obs->dms_has_offline_reason) {
+ 			ctx->dms_offline_reason = obs->dms_offline_reason;
+@@ -13897,7 +14008,7 @@
+ 			if ((svc==QMI_SVC_DMS && q->dms_port==port) ||
+ 			    (svc==QMI_SVC_UIM && q->uim_port==port) ||
+ 			    (svc==QMI_SVC_NAS && ctx->m2.nas.port==port)) {
+-				ctx->d96i.pending = 0;
++				ctx->d96i.pending = 0; if (ctx->bb_bridge_active) { d97i_cancel(ctx); ctx->m2.uim.prov_txn = 0; }
+ 				if (!ctx->bb_bridge_active) {
+ 					ctx->m2.uim.prov_enabled = false;
+ 					ctx->m2.dms_online_enabled = false;
+@@ -13994,7 +14105,7 @@
+ 			q->hello_sent = false;
+ 			ctx->dpm_open_txn = 0U;
+ 			ctx->dpm_open_sent = false;
+-			ctx->d96i.pending = 0;
++			ctx->d96i.pending = 0; if (ctx->bb_bridge_active) { d97i_cancel(ctx); ctx->m2.uim.prov_txn = 0; }
+ 			if (!ctx->bb_bridge_active && ctx->m2_enabled) {
+ 				ctx->m2.uim.prov_enabled = false;
+ 				ctx->m2.dms_online_enabled = false;
+@@ -14293,6 +14404,11 @@
+ 	}
+ 	(void)PE_parse_boot_argn("bb_ipa", &bb_ipa_arg, sizeof(bb_ipa_arg));
+ 	ipa_en = (bb_ipa_arg != 0U);
++	if (bb_bridge && uim_prov && (mode != 5U || m2_en || uim_prov != 1U ||
++	    keep || ssr_max || timeout_s != 60U || !ipa_en)) {
++		say("D97i invalid profile\n");
++		return;
++	}
+ 	if (m2_en && (dms_online || uim_prov) &&
+ 	    (bb_bridge || keep || ssr_max || timeout_s != 60U || !ipa_en ||
+ 	     dms_online != 1U || uim_prov != 1U)) {
+@@ -14562,6 +14678,7 @@
+ 		ctx->m2_dms_online_sent_this_boot = false;
+ 		ctx->m2_dms_lpm_resp_rx = false;
+ 		__atomic_store_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_RELEASE);
++		ctx->d97i.enabled = bb_bridge && mode == 5U && uim_prov == 1U;
+ 		ctx->m2.uim.active = (m2_en || bb_bridge);
+ 		ctx->m2.uim.prov_enabled = ((m2_en || bb_bridge) && uim_prov != 0U);
+ 		ctx->m2.uim.prov_attempted = ctx->m2_prov_attempted_ever;
+@@ -15009,13 +15126,14 @@
+ 			    ctx->ssr_tr.window_restarts, t_m1_start, 0ULL, efs_ready,
+ 			    ctx->proxy_tr.held_mask, ctx->proxy_tr.handover_seen, ready_ms, false, "");
+ 
++			if (ctx->d97i.enabled) ctx->d97i.deadline = bounded_deadline - 5000U;
+ 			while (__atomic_load_n(&mpss_m1_stop_req, __ATOMIC_ACQUIRE) == 0U && !glp->broken) {
+ 				uint64_t now = now_ms();
+ 				bool did_work = false;
+ 				bool panel_dark = (hakios_dada_panel_is_off != NULL) && hakios_dada_panel_is_off();
+ 
+ 				if (keep == 0U && now >= bounded_deadline) {
+-					if (ctx->bb_bridge_active) d96j_bridge_snapshot(4U);
++					if (ctx->bb_bridge_active) { d97i_status(ctx, 4U); d96j_bridge_snapshot(4U); }
+ 					say("D96i end rounds=%u pending=%x tx=%u rx=%u bridge=%d\n",
+ 					    ctx->d96i.round, ctx->d96i.pending, ctx->d96i.tx, ctx->d96i.rx,
+ 					    (int)ctx->bb_ready_gate.published);
+@@ -15086,16 +15204,11 @@
+ 					if (ctx->bb_tx_activity) {
+ 						did_work = true;
+ 					}
+-					if (__atomic_exchange_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_ACQ_REL) != 0U &&
+-					    ctx->m2.uim.prov_enabled && !ctx->m2.uim.prov_attempted) {
+-						did_work = true;
+-						if (ctx->m2.uim.card.valid) {
+-							mpss_m2_uim_maybe_provision(ctx);
+-						} else if (qmip->uim_found) {
+-							qmi_send_empty_req(glp, QRTR_LOCAL_PORT_UIM,
+-							    qmip->uim_node, qmip->uim_port,
+-							    0x2102U, QMI_UIM_GET_CARD_STATUS);
+-						}
++					uint32_t map = __atomic_exchange_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_ACQ_REL);
++					if (map || ctx->d97i.pending) {
++						uint32_t reads = ctx->d97i.queried;
++						d97i_step(ctx, now_ms(), map);
++						if (reads != ctx->d97i.queried) did_work = true;
+ 					}
+ 				}
+ 
+@@ -15145,7 +15258,7 @@
+ 				bool published96 = ctx->bb_ready_gate.published;
+ 				if (ctx->bb_bridge_active && !d96_gate_valid(&ctx->bb_ready_gate,core_ok,
+ 				    ctx->efs_ready && hakios_bb_efs_ready(),ctx->ipa_enabled,ipa_dpm_ok)) {
+-					if (published96) hakios_bb_bridge_set_modem_ready(false);
++					if (published96) { d97i_cancel(ctx); hakios_bb_bridge_set_modem_ready(false); }
+ 				} else if (ctx->bb_bridge_active && !published96) {
+ 					if (ctx->ssr_tr.total_restarts > 0U) {
+ 						bool efs_ok = ctx->efs_ready && hakios_bb_efs_ready();
+@@ -15200,7 +15313,10 @@
+ 				{
+ 					unsigned last = ctx->d96i.round;
+ 					d96i_poll(ctx, now - t_sess);
+-					if (ctx->bb_bridge_active && last != ctx->d96i.round) d96j_bridge_snapshot(ctx->d96i.round);
++					if (ctx->bb_bridge_active && last != ctx->d96i.round) {
++						d97i_status(ctx, ctx->d96i.round);
++						d96j_bridge_snapshot(ctx->d96i.round);
++					}
+ 				}
+ 
+ 				/* P0-2 Tier 1: zero-EFS Modem IMS quiesce (IMSS 18 + IMSA 33; overlaps 500ms settle, zero LUN 5 writes) */
+@@ -15478,6 +15594,7 @@
+ 			ctx->dpm_open_txn = 0U;
+ 			ctx->dpm_open_sent = false;
+ 			ctx->m2.uim.prov_enabled = false;
++			if (ctx->bb_bridge_active) d97i_cancel(ctx);
+ 			ctx->m2.dms_online_enabled = false;
+ 			/* Best-effort LPM (<=1 s) before SSCTL when ONLINE was triggered this boot */
+ 			if (ready_ms >= 0 && !fatal && !crashed && glp->open && !glp->broken &&

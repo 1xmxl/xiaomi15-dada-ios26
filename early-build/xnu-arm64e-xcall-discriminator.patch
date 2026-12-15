@@ -1,0 +1,31 @@
+--- a/osfmk/arm/cpu_common.c
++++ b/osfmk/arm/cpu_common.c
+@@ -301,7 +301,7 @@
+ 		}
+ 
+ 		if ((target_cpu_datap == NULL) ||
+-		    KERN_SUCCESS != cpu_signal(target_cpu_datap, signal, ptrauth_nop_cast(void*, ptrauth_auth_and_resign(func, ptrauth_key_function_pointer, ptrauth_type_discriminator(broadcastFunc), ptrauth_key_function_pointer, target_cpu_datap)), parm)) {
++		    KERN_SUCCESS != cpu_signal(target_cpu_datap, signal, ptrauth_nop_cast(void*, ptrauth_auth_and_resign(func, ptrauth_key_function_pointer, ptrauth_function_pointer_type_discriminator(broadcastFunc), ptrauth_key_function_pointer, target_cpu_datap)), parm)) {
+ 			failsig++;
+ 		}
+ 	}
+@@ -375,6 +375,10 @@
+ 	return cpu_xcall_simple(self_xcall, func, parm, false);
+ }
+ 
++/*
++ * Use the C function-pointer ABI discriminator. The callback is re-signed
++ * with the destination CPU address while it is in the IPI mailbox.
++ */
+ static kern_return_t
+ cpu_xcall_internal(unsigned int signal, int cpu_number, broadcastFunc func, void *param)
+ {
+@@ -394,7 +398,7 @@
+ 		panic("cpu_xcall_internal: cpu %d not initialized", cpu_number);
+ 	}
+ 
+-	return cpu_signal(target_cpu_datap, signal, ptrauth_nop_cast(void*, ptrauth_auth_and_resign(func, ptrauth_key_function_pointer, ptrauth_type_discriminator(broadcastFunc), ptrauth_key_function_pointer, target_cpu_datap)), param);
++	return cpu_signal(target_cpu_datap, signal, ptrauth_nop_cast(void*, ptrauth_auth_and_resign(func, ptrauth_key_function_pointer, ptrauth_function_pointer_type_discriminator(broadcastFunc), ptrauth_key_function_pointer, target_cpu_datap)), param);
+ }
+ 
+ kern_return_t

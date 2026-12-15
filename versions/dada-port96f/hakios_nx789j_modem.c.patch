@@ -1,0 +1,151 @@
+--- a/hakios_nx789j_modem.c
++++ b/hakios_nx789j_modem.c
+@@ -1571,6 +1571,36 @@
+ 
+ /* Atomic active PAS mask used by lockless hakios_nx789j_modem_quiesce() */
+ static volatile uint32_t mpss_pas_active_mask;
++/* Dada uses one lowdma pool. The top of the Wi-Fi mapping is also the
++ * lower bound of the modem's shared arena. No change for normal boots. */
++uint64_t d96f_wifi_ceiling_mb(uint64_t mb);
++bool d96f_wifi_waiting(void);
++static uint32_t d96f_starting;
++
++uint64_t
++d96f_wifi_ceiling_mb(uint64_t mb)
++{
++	uint32_t mode = 0;
++	(void)PE_parse_boot_argn("mpss_probe", &mode, sizeof(mode));
++	if (mode < 4U || mode > 6U) return mb;
++	if (mb > 1024U) return 0;
++	if (mode == 4U) return mb >= 53U ? mb - 5U : 0;
++	if (mb < 96U) return 0;
++	return mb >= 120U ? 96U : 80U;
++}
++
++bool
++d96f_wifi_waiting(void)
++{
++	return __atomic_load_n(&d96f_starting, __ATOMIC_ACQUIRE) != 0;
++}
++
++static void
++d96f_wifi_release(void)
++{
++	__atomic_store_n(&d96f_starting, 0U, __ATOMIC_RELEASE);
++}
++
+ static uint32_t mpss_probe_mode;
+ 
+ struct mpss_l2_summary {
+@@ -4929,7 +4959,11 @@
+ 		return false;
+ 	}
+ 	if (dadawifi != 0U) {
+-		/* Leave Wi-Fi ath12k 92 MiB ([+4..+96 MiB)) when lowdma >= 120 MiB, else [+4..+80 MiB). */
++#ifndef HAKIOS_MODEM_M1_HOST_TEST
++		uint64_t ceiling = d96f_wifi_ceiling_mb(lowdma_mb);
++		if (ceiling == 0 || ceiling >= lowdma_mb) return false;
++		safe_floor = lowdma + (ceiling << 20);
++#else
+ 		if (lowdma_mb >= 120U) {
+ 			safe_floor = lowdma + (96ULL << 20);
+ 		} else if (lowdma_mb >= 96U) {
+@@ -4937,6 +4971,7 @@
+ 		} else {
+ 			return false;
+ 		}
++#endif
+ 	} else {
+ 		safe_floor = lowdma + (4ULL << 20);
+ 	}
+@@ -14035,12 +14070,16 @@
+ 		return;
+ 	}
+ 
+-	step1_check_memory_layout(soc);
+-	if (l1_stats.mem_conflicts != 0U) {
+-		say("mpss-m1: ABORT: memory layout conflicts (%u)\n", l1_stats.mem_conflicts);
+-		mpss_m1_sync_stats(NULL, "mem_conflict", keep, ssr_max, 0U, 0U, t_m1_start, now_ms(), false, 0U, false, -1, false, "");
+-		return;
+-	}
++	/* Check the actual slot again on this boot before PAS, SMEM or EFS data. */
++	int check = hakios_bb_efs_check_layout();
++	if (!check) check = hakios_dada_fw_check();
++	if (check) {
++		say("D96f stopped before hardware: metadata/firmware rc=%d\n", check);
++		mpss_m1_sync_stats(NULL, "preflight_failed", keep, ssr_max, 0U, 0U,
++		    t_m1_start, now_ms(), false, 0U, false, -1, false, "");
++		return;
++	}
++	say("D96f live preflight passed\n");
+ 
+ 	if (!PE_parse_boot_argn("lowdma", &lowdma, sizeof(lowdma)) || lowdma == 0ULL || lowdma >= 0x100000000ULL) {
+ 		say("mpss-m1: ABORT: invalid/missing <4 GiB lowdma=0x%llx\n", (unsigned long long)lowdma);
+@@ -14123,7 +14162,7 @@
+ 		    (unsigned long long)(efs_ready ? hakios_bb_efs_size(HAKIOS_EFS_FSC) : 0ULL));
+ 	}
+ 
+-	if (bb_bridge && (!efs_ready || hakios_bb_efs_verify() != 0 || !hakios_bb_efs_ready())) {
++	if (!efs_ready || hakios_bb_efs_verify() != 0 || !hakios_bb_efs_ready()) {
+ 		say("D96 bridge stopped: no verified EFS RAM snapshot\n");
+ 		mpss_m1_sync_stats(ctx,"efs_unverified",keep,ssr_max,0U,0U,t_m1_start,now_ms(),false,0U,false,-1,false,"");
+ 		hakios_fat16_fini(&ctx->fat);
+@@ -14589,6 +14628,7 @@
+ 				last_ready_ms = ready_ms;
+ 				/* Immediately hand IPCC client 2 draining to redwood_adsp.c doorbells() */
+ 				hakios_mpss_state = 1;
++				d96f_wifi_release();
+ 				say("mpss-m1:   boot #%u MPSS READY in %d ms (hakios_mpss_state=1)\n", attempt, ready_ms);
+ 				if (efs_ready && hakios_bb_efs_ready() && !ctx->efs_fsg_ro_locked) {
+ 					hakios_bb_efs_set_fsg_readonly(true);
+@@ -15569,6 +15609,7 @@
+ 		strlcpy(m1_stats.state, "starting", sizeof(m1_stats.state));
+ 		lck_mtx_unlock(&modem_l1_lock);
+ 		mpss_m1_run(soc, mode);
++		d96f_wifi_release();
+ 	} else {
+ 		lck_mtx_lock(&modem_l1_lock);
+ 		strlcpy(l2_stats.state, "running", sizeof(l2_stats.state));
+@@ -15581,10 +15622,6 @@
+ void
+ hakios_nx789j_modem_init(void)
+ {
+-	redwood_gps_init();
+-	/* Publish M3 virtual baseband services & /baseband DT node synchronously BEFORE PID 1 (launchd) */
+-	__unused bool bb_started = (hakios_soc_is_sm8750() && hakios_bb_bridge_enabled()) ?
+-	    hakios_bb_bridge_start() : false;
+ 	uint32_t mode = 0;
+ 	thread_t thread = THREAD_NULL;
+ 
+@@ -15604,8 +15641,31 @@
+ 		    hakios_soc_device() != NULL ? hakios_soc_device() : "unknown");
+ 		return;
+ 	}
++	if (mode >= 5U) {
++		uint32_t slot=0, efs=0, fake=0, cc=0, dada=0, again=0, old=0;
++		(void)PE_parse_boot_argn("dada_slot",&slot,sizeof(slot));
++		(void)PE_parse_boot_argn("dada",&dada,sizeof(dada));
++		(void)PE_parse_boot_argn("bb_efs",&efs,sizeof(efs));
++		(void)PE_parse_boot_argn("bb_fake_boot",&fake,sizeof(fake));
++		(void)PE_parse_boot_argn("dada_cc",&cc,sizeof(cc));
++		(void)PE_parse_boot_argn("mpss_probe_again",&again,sizeof(again));
++		(void)PE_parse_boot_argn("dadampss",&old,sizeof(old));
++		if (dada != 1 || (slot != 1 && slot != 2) || efs != 1 || fake || again || old ||
++		    (hakios_bb_bridge_enabled() && cc != 1)) {
++			say("D96f rejected inconsistent modem configuration\n");
++			return;
++		}
++		if (hakios_bb_bridge_enabled() && !hakios_bb_bridge_start()) {
++			say("D96f bridge incomplete, MPSS not started\n");
++			return;
++		}
++		__atomic_store_n(&d96f_starting, 1U, __ATOMIC_RELEASE);
++	}
++	/* GPS has an independent boot path. No GPS work on diagnostic boots. */
++	if (mode >= 5U) redwood_gps_init();
+ 	mpss_probe_mode = mode;
+ 	if (kernel_thread_start(mpss_l1_thread, NULL, &thread) != KERN_SUCCESS) {
++		d96f_wifi_release();
+ 		say("mpss-l1: failed to start MPSS probe thread\n");
+ 		return;
+ 	}

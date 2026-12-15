@@ -1,0 +1,70 @@
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -53,6 +53,9 @@
+ #define CTL_FLUSH_CTL           (1u << 17)
+ #define LM(n)                   (MDP + 0x44000u + 0x1000u * (n))
+ #define INTF(n)                 (MDP + 0x34000u + 0x1000u * (n))
++#define INTF_FRAME_COUNT        0x0acu
++#define INTF_LINE_COUNT         0x0b0u
++static TUNABLE(uint32_t, scan_latch_stride, "dadascan_latch_stride", 0);
+ #define SSPP_SRC_SIZE           0x00
+ #define SSPP_SRC_XY             0x08
+ #define SSPP_OUT_SIZE           0x0c
+@@ -84,7 +87,8 @@
+ static struct {
+ 	bool ready, on_panel, need_start;
+ 	vm_offset_t mdss;
+-	uint32_t ctl, pipes, flush;
++	uint32_t ctl, pipes, flush, intf;
++	uint64_t programmed_at;
+ 	uint32_t saved[PIPES][SAVED];
+ 	uint32_t panel_w, panel_h;
+ 	uint32_t buffer_pa[BUFFERS], buffer_bytes;
+@@ -92,6 +96,7 @@
+ 	int shown;                      /* the buffer on screen, -1: the boot framebuffer */
+ 	uint32_t stride, w, h;          /* ... and the picture in it */
+ 	uint64_t shows, waits_long;
++	bool sample_latch;
+ 	bool pending;                   /* a flip kicked and not yet seen taken (dadascan_async) */
+ } sc;
+ 
+@@ -265,6 +270,14 @@
+ 		return false;
+ 	}
+ 	sc.pending = false;
++	if (sc.sample_latch) {
++		uint64_t now, elapsed;
++		absolutetime_to_nanoseconds(mach_absolute_time(), &now);
++		absolutetime_to_nanoseconds(mach_absolute_time() - sc.programmed_at, &elapsed);
++		say("latch: flip=%llu observed_us=%llu age_us=%llu frame=%u line=%u\n", sc.shows,
++		    now / 1000, elapsed / 1000, dpu(INTF(sc.intf) + INTF_FRAME_COUNT), dpu(INTF(sc.intf) + INTF_LINE_COUNT));
++		sc.sample_latch = false;
++	}
+ 	return true;
+ }
+ 
+@@ -335,8 +348,12 @@
+ 	}
+ 	sc.ctl = ~0u;
+ 	for (unsigned n = 0; n < 6 && sc.ctl == ~0u; n++) {
+-		if (dpu(CTL(n) + CTL_INTF_ACTIVE) & 0x6) {      /* INTF1 or INTF2: DSI */
++		uint32_t active = dpu(CTL(n) + CTL_INTF_ACTIVE) & 0x6;
++		if (active) {                                   /* INTF1 or INTF2: DSI */
+ 			sc.ctl = n;
++			if (active == 2 || active == 4) {
++				sc.intf = active == 2 ? 1 : 2;
++			}
+ 		}
+ 	}
+ 	if (sc.ctl == ~0u) {
+@@ -435,6 +452,10 @@
+ 		wr(b + SSPP_SRC_XY, sy << 16 | sx);
+ 		wr(b + SSPP_OUT_SIZE, rows << 16 | sw);
+ 		wr(b + SSPP_OUT_XY, oy << 16 | ox);
++	}
++	sc.sample_latch = sc.intf != 0 && scan_latch_stride != 0 && (sc.shows % scan_latch_stride == 0);
++	if (sc.sample_latch) {
++		sc.programmed_at = mach_absolute_time();
+ 	}
+ 	kick();
+ 	sc.on_panel = false;

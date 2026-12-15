@@ -1,0 +1,11 @@
+--- a/tools/mk-ath12k.sh
++++ b/tools/mk-ath12k.sh
+@@ -43,7 +43,7 @@
+ 	git -C deps/linux sparse-checkout set --no-cone /drivers/net/wireless/ath/ /drivers/bus/mhi/ /include/ \
+ 		/drivers/soc/qcom/qmi_interface.c /drivers/soc/qcom/qmi_encdec.c
+ fi
+-if [ "$(git -C ath12kwifi rev-parse HEAD 2>/dev/null)" != "$ATH12KWIFI" ]; then
++if [ "${ATH12KWIFI_VERIFIED_ARCHIVE:-}" != "$ATH12KWIFI" ] && [ "$(git -C ath12kwifi rev-parse HEAD 2>/dev/null)" != "$ATH12KWIFI" ]; then
+ 	rm -rf ath12kwifi
+ 	git clone -q https://github.com/UniXNU/Ath12kWifi.git ath12kwifi
+ 	git -C ath12kwifi checkout -q $ATH12KWIFI

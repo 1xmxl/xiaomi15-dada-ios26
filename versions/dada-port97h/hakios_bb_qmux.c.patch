@@ -1,0 +1,66 @@
+--- a/hakios_bb_qmux.c
++++ b/hakios_bb_qmux.c
+@@ -3895,8 +3895,11 @@
+ 		l0 = qmux_build_sdu_frame(HAKIOS_BB_QMI_FLAG_RESP, txn, msg_id,
+ 		    service, cid, resp_err, NULL, 0U, host_buf0, host_room);
+ 	} else {
+-		/* 0xe3..0xe4, 0xe7..0xed, MS (0x52), COEX (0x22): strictly NOT_SUPPORTED */
+-		resp_err = HAKIOS_BB_QMI_ERR_NOT_SUPPORTED;
++		/* K90 P13: only the five Apple coexistence hints are local no-ops. */
++		bool coex = service == HAKIOS_BB_SVC_COEX &&
++		    (msg_id == 0x4BU || msg_id == 0x4DU || msg_id == 0x4EU ||
++		     msg_id == 0x55U || msg_id == 0x58U);
++		resp_err = coex ? HAKIOS_BB_QMI_ERR_NONE : HAKIOS_BB_QMI_ERR_NOT_SUPPORTED;
+ 		l0 = qmux_build_sdu_frame(HAKIOS_BB_QMI_FLAG_RESP, txn, msg_id,
+ 		    service, cid, resp_err, NULL, 0U, host_buf0, host_room);
+ 	}
+@@ -3968,6 +3971,8 @@
+ 		return APPLE_MSG_PASSTHROUGH;
+ 
+ 	case HAKIOS_BB_SVC_WDS:
++		/* Keep the carrier attach profile. No APN is written to MPSS. */
++		if (msg_id == 0x00C8U) return APPLE_MSG_REPLY_OK;
+ 		if (msg_id == 0x00CDU) {
+ 			/*
+ 			 * DeleteAllProfiles: protect factory APN table AND return NOT_SUPPORTED (0x005e) so
+@@ -3992,6 +3997,9 @@
+ 		return APPLE_MSG_PASSTHROUGH;
+ 
+ 	case HAKIOS_BB_SVC_UIM:
++		/* Keep the modem-selected subscriptions intact during the diagnostic. */
++		if (msg_id == 0x0038U || msg_id == 0x0046U)
++			return APPLE_MSG_REPLY_UNSUPP;
+ 		if (msg_id == 0x006EU) { /* MapProvisioningSessionToSlot (Q7) */
+ 			return APPLE_MSG_UIM_006E;
+ 		}
+@@ -4001,6 +4009,7 @@
+ 		return APPLE_MSG_PASSTHROUGH;
+ 
+ 	case HAKIOS_BB_SVC_DSD:
++		if (msg_id == 0x004EU) return APPLE_MSG_REPLY_UNSUPP;
+ 		if (msg_id >= 0x5550U && msg_id <= 0x5553U) {
+ 			return APPLE_MSG_REPLY_UNSUPP;
+ 		}
+@@ -4031,6 +4040,7 @@
+ 		return false;
+ 	}
+ 	if (service == HAKIOS_BB_SVC_NAS) {
++		if (msg_id == 0x0033U && tlv_type >= 0xA0U) return true;
+ 		switch (tlv_type) {
+ 		case 0xA0U: case 0xA1U: case 0xA2U: case 0xA3U:
+ 		case 0xA4U: case 0xA6U: case 0xAFU: case 0xB0U:
+@@ -4416,6 +4426,14 @@
+ 
+ 	/* Standard-service Apple extension Msg ID interception & special hooks */
+ 	enum apple_msg_policy pol = classify_std_msg(service, msg_id);
++	/* The TLV stream was fully validated above. Never forward an empty
++	 * selection request when stripping only Apple-specific preferences. */
++	if (service == HAKIOS_BB_SVC_NAS && msg_id == 0x0033U && tlv_len != 0U) {
++		uint32_t p = 0U;
++		while (p < tlv_len && tlvs[p] >= 0xA0U)
++			p += 3U + (uint32_t)bb_rd16(tlvs + p + 1U);
++		if (p == tlv_len) pol = APPLE_MSG_REPLY_OK;
++	}
+ 	uint16_t override_msg = 0U;
+ 	bool nas_a1_pt = false;
+ 	bool nas_a1_is_start = false;

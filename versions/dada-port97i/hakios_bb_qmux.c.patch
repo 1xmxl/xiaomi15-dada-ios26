@@ -1,0 +1,70 @@
+--- a/hakios_bb_qmux.c
++++ b/hakios_bb_qmux.c
+@@ -4566,34 +4566,43 @@
+ 	}
+ 	if (pol == APPLE_MSG_UIM_006E) {
+ 		/* UIM 0x006e MapProvisioningSessionToSlot: record mapping + invoke M2 0x0038 hook */
+-		uint16_t vl = 0U;
+-		const uint8_t *v = qmi_tlv_find(tlvs, tlv_len, 0x01U, &vl);
+-		uint8_t sess_type = (v != NULL && vl >= 1U) ? v[0] : 0U;
+-		uint8_t uim_slot = 1U;
+-		if (v != NULL && vl >= 2U) {
+-			uim_slot = v[1];
+-		} else {
+-			v = qmi_tlv_find(tlvs, tlv_len, 0x10U, &vl);
+-			if (v != NULL && vl >= 1U) {
+-				uim_slot = v[0];
+-			}
+-		}
+-		q->uim_map_seen = 1U;
+-		q->uim_map_session = sess_type;
+-		q->uim_map_slot = uim_slot;
+-		q->uim_006e_mapped++;
++		/* 23G90 handleConfigureSubscription_sync serialises independent
++		 * PrimarySlot (0x10) and SecondarySlot (0x11) one-byte values.
++		 * Never infer slot one from an empty or secondary-only map. */
++		uint8_t primary = 0U, secondary = 0U;
++		bool invalid = sdu_len != HAKIOS_BB_QMI_SDU_HDR_LEN + (uint32_t)tlv_len;
++		for (uint32_t p = 0; p < tlv_len;) {
++			uint8_t type = tlvs[p];
++			uint32_t n = bb_rd16(tlvs + p + 1U);
++			if (n != 1U || (type != 0x10U && type != 0x11U)) { invalid = true; break; }
++			uint8_t *slot = (type == 0x10U) ? &primary : &secondary;
++			uint8_t value = tlvs[p+3U];
++			if (*slot || value < 1U || value > 3U) { invalid = true; break; }
++			*slot = value;
++			p += 4U;
++		}
++		bool valid = !invalid && primary != secondary;
++		uint8_t sess_type = !valid ? 0xffU : (primary ? 0U : 2U);
++		uint8_t uim_slot = !valid ? 0xffU : (primary ? primary : secondary);
++		uint32_t l0 = qmux_build_sdu_frame(HAKIOS_BB_QMI_FLAG_RESP, txn, msg_id,
++		    service, cid, valid ? HAKIOS_BB_QMI_ERR_NONE : HAKIOS_BB_QMI_ERR_MISSING_ARG,
++		    NULL, 0U, host_buf0, host_room);
++		if (l0 == 0U) {
++			q->dropped++;
++			return r;
++		}
++		if (valid) {
++			q->uim_map_seen = 1U;
++			q->uim_map_session = sess_type;
++			q->uim_map_slot = uim_slot;
++			q->uim_006e_mapped++;
++		} else q->svc_err[bkt]++;
++		/* Deliver invalidations too, never a fabricated primary target. */
+ 		r.uim_prov_fired = 1U;
+ 		r.uim_prov_slot = uim_slot;
+ 		r.uim_prov_session = sess_type;
+-		if (q->uim_prov_cb != NULL) {
++		if (q->uim_prov_cb != NULL)
+ 			q->uim_prov_cb(q->uim_prov_ctx, uim_slot, sess_type);
+-		}
+-		uint32_t l0 = qmux_build_sdu_frame(HAKIOS_BB_QMI_FLAG_RESP, txn, msg_id,
+-		    service, cid, HAKIOS_BB_QMI_ERR_NONE, NULL, 0U, host_buf0, host_room);
+-		if (l0 == 0U) {
+-			q->dropped++;
+-			return r;
+-		}
+ 		q->svc_rx[bkt]++;
+ 		r.action = HAKIOS_BB_ACT_TO_HOST;
+ 		r.host_count = 1U;

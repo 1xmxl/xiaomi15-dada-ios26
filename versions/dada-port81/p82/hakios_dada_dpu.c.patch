@@ -1,0 +1,16 @@
+--- a/hakios_dada_dpu.c
++++ b/hakios_dada_dpu.c
+@@ -717,3 +717,13 @@
+ 		say("the run ends: the display has not confirmed the switch to the boot framebuffer\n");
+ 	}
+ }
++
++/* INTF1 is DSI0 on dada. Match the Xiaomi O3 physical timing, never the logical canvas. */
++bool dada_o3_scan_ready(void);
++bool dada_o3_scan_ready(void) {
++	return sc.ready && sc.intf == 1 && sc.panel_w == 1200 && sc.panel_h == 2670;
++}
++uint32_t dada_o3_frames(void);
++uint32_t dada_o3_frames(void) {
++	return dada_o3_scan_ready() ? dpu(INTF(sc.intf) + INTF_FRAME_COUNT) : 0;
++}

@@ -1,0 +1,53 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2166,6 +2166,10 @@
+ @end
+ 
+ @interface NBCommandBuffer : NBObject {
++@private
++ // These slots only name resources already strongly held by resourceOwners.
++ __unsafe_unretained id _recentResourceOwner;
++ __unsafe_unretained id _priorResourceOwner;
+ @public
+  EncodedWork encodedWork;   // the command buffer's single encoder thread, not global counter deltas
+  uint64_t createdUs;
+@@ -3452,12 +3456,29 @@
+  return self;
+ }
+ - (void)dealloc {DetailSpan timing(17,(uintptr_t)_handle);[self disown];nmb_command_buffer_release(_handle);}
++static const bool gCacheResourceOwners=access("/private/var/ngpu/debug/cache-resource-owners",F_OK)==0;
+ - (void)own:(id)resource {
++ if(gCacheResourceOwners && resource) {
++  if(resource==_recentResourceOwner || resource==_priorResourceOwner)return;
++  id held=[_resourceOwners member:resource];
++  if(held) {
++   if(held==resource) {
++    _priorResourceOwner=_recentResourceOwner;
++    _recentResourceOwner=resource;
++   }
++   return;
++  }
++ }
+  const NSUInteger before=_resourceOwners.count;
+  [_resourceOwners addObject:resource];
+  if(_resourceOwners.count!=before) {
+   if([(NBObject *)resource purgeHold:YES])noteLateUse();
+-  if(![(NBObject *)resource keepForCommand:_handle])[self refuse:lastError()];
++  if(![(NBObject *)resource keepForCommand:_handle]){
++   [self refuse:lastError()];
++  }else if(gCacheResourceOwners){
++   _priorResourceOwner=_recentResourceOwner;
++   _recentResourceOwner=resource;
++  }
+   if(gCountsSurfaceUse && [resource isKindOfClass:[NBTexture class]]) {
+    IOSurfaceRef surface=[(NBTexture *)resource surface];
+    if(surface) {
+@@ -3472,6 +3493,8 @@
+ }
+ // The resources go: the command buffer completed, was refused, or was released without a commit.
+ - (void)disown {
++ _recentResourceOwner=nil;
++ _priorResourceOwner=nil;
+  for(NBObject *resource in _resourceOwners)[resource purgeHold:NO];
+  [_resourceOwners removeAllObjects];
+  std::vector<IOSurfaceRef> releaseSurfaces;

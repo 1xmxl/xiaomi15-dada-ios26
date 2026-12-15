@@ -1,0 +1,63 @@
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -485,6 +485,14 @@
+ 
+ static void governor_thread(void *arg, wait_result_t w);
+ 
++static uint32_t
++governor_cpu_limit(void)
++{
++	uint32_t max_khz = 2400000;
++	PE_parse_boot_argn("dadacpu_khz", &max_khz, sizeof(max_khz));
++	return max_khz;
++}
++
+ static void
+ cpu_thread(void *arg, wait_result_t w __unused)
+ {
+@@ -556,6 +564,15 @@
+ 	}
+ 	if (stage < 2) {
+ 		return;
++	}
++	/* Clamp the first request as well as the later governor decisions. */
++	if (stage >= 3) {
++		uint32_t max_khz = governor_cpu_limit();
++		for (uint32_t d = 0; max_khz != 0 && d < domains; d++) {
++			while (dom[d].top_sustained > 0 && dom[d].khz[dom[d].top_sustained] > max_khz) {
++				dom[d].top_sustained--;
++			}
++		}
+ 	}
+ 	for (uint32_t d = 0; d < domains; d++) {
+ 		in[0] = d;
+@@ -579,8 +596,9 @@
+ 	 */
+ 	{
+ 		extern bool hakios_rpmh_write(const char *name, uint32_t value);
+-		uint32_t ib = 0x1000;
+-
++		uint32_t ib = stage >= 3 ? 0 : 0x1000;
++
++		/* Governor-only boots need not access the audio driver's RPMh mapping. */
+ 		if (!PE_parse_boot_argn("dadaddr", &ib, sizeof(ib)) && memlat_running) {
+ 			say("memory bandwidth: memlat votes it, no static vote (dadaddr= for one)\n");
+ 			ib = 0;
+@@ -744,15 +762,9 @@
+ 	}
+ 	/* frequency ceilings, for heat: every CPU domain at most dadacpu_khz (0: none), the GPU at most dadagpu_mhz */
+ 	{
+-		uint32_t max_khz = 2400000, max_mhz = 660;
+-
+-		PE_parse_boot_argn("dadacpu_khz", &max_khz, sizeof(max_khz));
++		uint32_t max_khz = governor_cpu_limit(), max_mhz = 660;
++
+ 		PE_parse_boot_argn("dadagpu_mhz", &max_mhz, sizeof(max_mhz));
+-		for (uint32_t d = 0; max_khz != 0 && d < domains; d++) {
+-			while (dom[d].top_sustained > 0 && dom[d].khz[dom[d].top_sustained] > max_khz) {
+-				dom[d].top_sustained--;
+-			}
+-		}
+ 		while (max_mhz != 0 && gpu_high > GPU_LOW && gpu_mhz[gpu_high] > max_mhz) {
+ 			gpu_high--;
+ 		}

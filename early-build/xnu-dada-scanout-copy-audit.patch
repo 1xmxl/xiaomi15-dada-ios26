@@ -1,0 +1,77 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -176,6 +176,7 @@
+ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
+ static TUNABLE(uint32_t, gVSyncTrace, "fb_vsync_trace", 0);
+ static TUNABLE(uint32_t, gHoldLastOnGpuTimeout, "fb_hold_on_gpu_timeout", 0);
++static TUNABLE(uint32_t, gCopyAuditStride, "fb_copy_audit_stride", 0);
+ extern "C" uint64_t redwood_touch_activity;
+ /*
+  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
+@@ -352,7 +353,7 @@
+ 	uint32_t        fScanShown, fScanCopied;
+ 	uint32_t        fScanParallel;
+ 	uint64_t        fScanCopying;
+-	bool scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
++	bool scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst, uint32_t swap);
+ };
+ 
+ OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
+@@ -1124,8 +1125,36 @@
+  * dada: the surface shown by the display controller from a buffer of its own, if it can be: 32 bits a pixel, one
+  * plane, of the display's whole size. False: it is drawn onto the panel as before.
+  */
++
++/* Compare a sparse grid in the producer surface and the actual DPU destination.
++ * Audit the CPU copy before programming the flip. This records no image pixels. */
++static void
++auditScanoutCopy(uint32_t swap, const MiniIOSurface * surface, const uint8_t * target)
++{
++	const uint32_t width = surface->info.width, height = surface->info.height;
++	const size_t stride = surface->info.bytesPerRow;
++	const uint8_t *source = surface->pixels();
++	uint32_t total = 0, differing = 0, firstY = 0, lastY = 0;
++
++	for (uint32_t y = 0; y < height; y += 4) {
++		const volatile uint32_t *from = (const volatile uint32_t *)(source + y * stride);
++		const volatile uint32_t *to = (const volatile uint32_t *)(target + y * stride);
++		for (uint32_t x = 0; x < width; x += 32) {
++			if (from[x] != to[x]) {
++				if (differing++ == 0) {
++					firstY = y;
++				}
++				lastY = y;
++			}
++			total++;
++		}
++	}
++	redwood_tl("tl: copyaudit %u at %llu pixels %u bad %u rows %u:%u\n", swap, micros(mach_absolute_time()),
++	    total, differing, firstY, lastY);
++}
++
+ bool
+-IOMobileFramebuffer::scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst)
++IOMobileFramebuffer::scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst, uint32_t swap)
+ {
+ 	uint32_t bytes = s->info.bytesPerRow * s->info.height;
+ 	uint64_t began = mach_absolute_time(), nanos;
+@@ -1161,6 +1190,10 @@
+ 		memcpy(buffer, s->pixels(), bytes);
+ 	}
+ 	fScanCopying += mach_absolute_time() - began;
++	if (gCopyAuditStride != 0 && swap % gCopyAuditStride == 0 &&
++	    traceTouch(mach_absolute_time())) {
++		auditScanoutCopy(swap, s, buffer);
++	}
+ 	if (!hakios_dada_scanout_show(s->info.bytesPerRow, s->info.width, s->info.height)) {
+ 		return false;
+ 	}
+@@ -1298,7 +1331,7 @@
+ 
+ 		memcpy(src, swap + SWAP_SOURCE(0), sizeof(src));
+ 		memcpy(dst, swap + SWAP_DEST(0), sizeof(dst));
+-		scanned = scanout(surfaces[0], src, dst);
++		scanned = scanout(surfaces[0], src, dst, swapWord(swap, SWAP_ID));
+ 	}
+ 	if (fScan && !scanned) {
+ 		if (fScanCopied++ < 4) {

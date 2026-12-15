@@ -1,0 +1,6 @@
+PASS unpack daily
+PASS unpack registration-a
+PASS unpack bridge-a
+PASS unpack registration-b
+PASS unpack bridge-b
+PASS 1145 inputs identical, 1 changed object, 5 payloads, loader, args, slot and RAM disk

@@ -1,0 +1,175 @@
+--- a/hakios_nx789j_modem.c
++++ b/hakios_nx789j_modem.c
+@@ -8326,6 +8326,11 @@
+ 	    usim->app_state == QMI_UIM_APP_ST_BLOCKED) {
+ 		return M2_PROV_DENY_PIN_BLOCKED;
+ 	}
++	if (c->pin_stop_flag || usim->upin_replaces > 1U ||
++	    (usim->effective_pin != QMI_UIM_PIN_UNKNOWN &&
++	     usim->effective_pin != QMI_UIM_PIN_DISABLED &&
++	     usim->effective_pin != QMI_UIM_PIN_VERIFIED)) return M2_PROV_DENY_PIN_REQUIRED;
++	if (usim->slot_idx || c->idx_gw_sec == usim->app_idx) return M2_PROV_DENY_SLOT_INVALID;
+ 	if (usim->app_state != QMI_UIM_APP_ST_DETECTED) {
+ 		return M2_PROV_DENY_NOT_DETECTED;
+ 	}
+@@ -12332,7 +12337,7 @@
+ 	uint8_t pkt[16];
+ 	uint32_t plen = 0U;
+ 
+-	if (!q->dms_found) {
++	if (!q->dms_found || !ctx->dpm_opened || ctx->dms_hw_restricted || m2->dms_lpm_sent) {
+ 		return;
+ 	}
+ 	dec = mpss_m2_dms_online_eval(ctx->probe_mode, ctx->bb_bridge_active,
+@@ -12373,8 +12378,13 @@
+ 
+ 	if (msg_id == QMI_DMS_SET_OP_MODE) {
+ 		uint16_t res = 0U, err = 0U;
+-		(void)m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err);
++		if (!m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err) && !res) {
++			say("D97 malformed radio response dropped\n");
++			return;
++		}
+ 		if (txn == 0x2200U) {
++			if (!ctx->m2.dms_online_attempted || ctx->m2.dms_online_resp_rx ||
++			    ctx->m2.dms_lpm_sent) return;
+ 			ctx->m2.dms_online_resp_rx = true;
+ 			ctx->m2.dms_online_rc = (res == 0U) ? 0 : (int32_t)(err != 0U ? err : res);
+ 			say("mpss-m2:   DMS SET_OPERATING_MODE(ONLINE) resp: res=%u err=%u%s\n",
+@@ -12444,6 +12454,11 @@
+ 	if ((!ctx->m2_enabled && !ctx->bb_bridge_active) || !q->uim_found) {
+ 		return;
+ 	}
++	/* Independent M2 owner only after a fresh online observation.
++	 * M3 follows the existing explicit CommCenter request path. */
++	if (ctx->m2_enabled && !ctx->bb_bridge_active &&
++	    (!ctx->dpm_opened || !ctx->efs_ready || !hakios_bb_efs_ready() || ctx->qmi.dms_op_mode != 0 ||
++	    ctx->dms_hw_restricted || ctx->m2.dms_lpm_sent)) return;
+ 	dec = mpss_m2_uim_eval_prov(u);
+ 	if (dec != u->last_prov_decision) {
+ 		u->last_prov_decision = dec;
+@@ -12492,10 +12507,13 @@
+ 	}
+ 	if (msg_id == QMI_UIM_CHANGE_PROV_SESS && flags == QMI_FLAG_RESP) {
+ 		uint16_t res = 0U, err = 0U;
+-		if (txn != u->prov_txn) {
++		if (!u->prov_attempted || !u->prov_txn || txn != u->prov_txn || u->prov_resp_rx) {
+ 			return;
+ 		}
+-		(void)m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err);
++		if (!m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err) && !res) {
++			say("D97 malformed radio response dropped\n");
++			return;
++		}
+ 		u->prov_resp_rx = true;
+ 		u->prov_res = (int32_t)res;
+ 		u->prov_err = (int32_t)err;
+@@ -13711,6 +13729,12 @@
+ 				d96i_reply(&ctx->d96i, i, tlvs, tlv_len);
+ 			return;
+ 		}
++		if (h.dst_port == QRTR_LOCAL_PORT_DMS || h.dst_port == QRTR_LOCAL_PORT_UIM ||
++		    h.dst_port == QRTR_LOCAL_PORT_NAS) {
++			if (h.dst_node != QRTR_NODE_APPS || tlv_len != h.size-7U) return;
++			if (h.dst_port == QRTR_LOCAL_PORT_DMS && (!q->dms_found ||
++			    h.src_node != q->dms_node || h.src_port != q->dms_port)) return;
++		}
+ 		if (h.dst_port == QRTR_LOCAL_PORT_DMS && flags == QMI_FLAG_RESP) {
+ 			mpss_m1_handle_dms_resp(ctx, txn, msg_id, tlvs, tlv_len, t_boot);
+ 		} else if (h.dst_port == QRTR_LOCAL_PORT_UIM) {
+@@ -13775,7 +13799,7 @@
+ 		q->svcs++;
+ 		/* Wave 22: Per-service QRTR NEW_SERVER spam omitted; core/tftp/ipa summary + M3 ready report readiness. */
+ 		redwood_gps_on_qrtr_server(svc, inst, node, port);
+-		if (ctx->bb_bridge_active && (svc==QMI_SVC_DMS || svc==QMI_SVC_UIM || svc==QMI_SVC_NAS) &&
++		if ((ctx->bb_bridge_active || ctx->m2_enabled) && (svc==QMI_SVC_DMS || svc==QMI_SVC_UIM || svc==QMI_SVC_NAS) &&
+ 		    (node != 0 || !port)) break;
+ 		if (svc == QMI_SVC_DMS && !q->dms_found) {
+ 			q->dms_found = true;
+@@ -13839,7 +13863,20 @@
+ 	}
+ 	case QRTR_PKT_DEL_SERVER: {
+ 		uint32_t svc = ctrl.w[0], node = ctrl.w[2], port = ctrl.w[3];
+-		if (ctx->bb_bridge_active && !node) {
++		if ((ctx->bb_bridge_active || ctx->m2_enabled) && !node) {
++			/* Invalidate prior endpoint tokens even if a port number is reused. */
++			if ((svc==QMI_SVC_DMS && q->dms_port==port) ||
++			    (svc==QMI_SVC_UIM && q->uim_port==port) ||
++			    (svc==QMI_SVC_NAS && ctx->m2.nas.port==port)) {
++				ctx->d96i.pending = 0;
++				if (!ctx->bb_bridge_active) {
++					ctx->m2.uim.prov_enabled = false;
++					ctx->m2.dms_online_enabled = false;
++					ctx->m2.uim.prov_txn = 0;
++					ctx->m2.uim.card.valid = false;
++					say("D97 session lost, no further setup this boot\n");
++				}
++			}
+ 			if (svc==QMI_SVC_DMS && q->dms_port==port) q->dms_found=false;
+ 			if (svc==QMI_SVC_UIM && q->uim_port==port) q->uim_found=false;
+ 			if (svc==QMI_SVC_NAS && ctx->m2.nas.port==port) {
+@@ -13925,6 +13962,16 @@
+ 		}
+ 		if (bnode == 0U) {
+ 			q->hello_sent = false;
++			ctx->d96i.pending = 0;
++			if (!ctx->bb_bridge_active && ctx->m2_enabled) {
++				ctx->m2.uim.prov_enabled = false;
++				ctx->m2.dms_online_enabled = false;
++				ctx->m2.uim.prov_txn = 0;
++				ctx->m2.uim.card.valid = false;
++				q->dms_found = q->uim_found = q->nas_found = false;
++				ctx->m2.nas.found = false;
++				ctx->dpm_found = ctx->dpm_opened = false;
++			}
+ 			if (ctx->bb_bridge_active) {
+ 				q->dms_found=q->uim_found=q->nas_found=false;
+ 				ctx->m2.nas.found=ctx->wda_found=ctx->wds_found=false;
+@@ -14214,6 +14261,12 @@
+ 	}
+ 	(void)PE_parse_boot_argn("bb_ipa", &bb_ipa_arg, sizeof(bb_ipa_arg));
+ 	ipa_en = (bb_ipa_arg != 0U);
++	if (m2_en && (dms_online || uim_prov) &&
++	    (bb_bridge || keep || ssr_max || timeout_s != 60U || !ipa_en ||
++	     dms_online != 1U || uim_prov != 1U)) {
++		say("D97 conflicting or unbounded M2 owner, stopped\n");
++		return;
++	}
+ 	(void)PE_parse_boot_argn("bb_ipa_pm", &bb_ipa_pm, sizeof(bb_ipa_pm));
+ 	(void)PE_parse_boot_argn("bb_ims_quiesce", &bb_ims_quiesce, sizeof(bb_ims_quiesce));
+ 
+@@ -15103,12 +15156,12 @@
+ 					}
+ 				}
+ 
+-				if (!keep && !ssr_max && ctx->bb_bridge_active && ctx->efs_ready &&
++				if (!keep && !ssr_max && (ctx->bb_bridge_active || m2_en) && ctx->efs_ready &&
+ 				    glp->open && !glp->broken && now >= t_sess)
+ 				{
+ 					unsigned last = ctx->d96i.round;
+ 					d96i_poll(ctx, now - t_sess);
+-					if (last != ctx->d96i.round) d96j_bridge_snapshot(ctx->d96i.round);
++					if (ctx->bb_bridge_active && last != ctx->d96i.round) d96j_bridge_snapshot(ctx->d96i.round);
+ 				}
+ 
+ 				/* P0-2 Tier 1: zero-EFS Modem IMS quiesce (IMSS 18 + IMSA 33; overlaps 500ms settle, zero LUN 5 writes) */
+@@ -15125,7 +15178,8 @@
+ 				}
+ 
+ 				/* When bb=1, yield DMS/UIM/NAS polling to CommCenter while keeping APPS services online */
+-				if (!mpss_m2_bb_should_yield_qmi(ctx->bb_bridge_active)) {
++				if (!mpss_m2_bb_should_yield_qmi(ctx->bb_bridge_active) &&
++				    (!dms_online || (ctx->dpm_opened && ctx->ipa_hw_started))) {
+ 					/* Read-only DMS queries (initial MFR/MODEL/REV/OP_MODE + periodic OP_MODE poll) */
+ 					if (qmip->dms_found && !qmip->dms_sent) {
+ 						qmip->dms_sent = true;
+@@ -15381,6 +15435,9 @@
+ 				ctx->dpm_opened = false;
+ 				say("mpss-ipa:  TX DPM_CLOSE_PORT -> %u:%u\n", ctx->dpm_node, ctx->dpm_port);
+ 			}
++			/* Late responses during teardown cannot start a new session. */
++			ctx->m2.uim.prov_enabled = false;
++			ctx->m2.dms_online_enabled = false;
+ 			/* Best-effort LPM (<=1 s) before SSCTL when ONLINE was triggered this boot */
+ 			if (ready_ms >= 0 && !fatal && !crashed && glp->open && !glp->broken &&
+ 			    ctx->m2_dms_online_sent_this_boot && !ctx->bb_bridge_active && qmip->dms_found) {

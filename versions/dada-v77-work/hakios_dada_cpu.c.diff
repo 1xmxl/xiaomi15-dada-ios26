@@ -1,0 +1,40 @@
+--- a/hakios_dada_cpu.c
++++ b/hakios_dada_cpu.c
+@@ -906,7 +906,7 @@
+  *
+  * Every 2 s: each domain's level and clock, its busiest CPU, the GPU's speed and busyness, the hottest sensor, the caps.
+  */
+-extern uint64_t hakios_cpu_idle_mach(int cpu);
++extern uint64_t hakios_cpu_idle_at(int cpu, uint64_t now);
+ extern void hakios_prime_sched_stats(uint64_t *, uint64_t *, uint64_t *);
+ extern int hakios_cpu_cluster(int cpu);
+ extern uint64_t hakios_dada_gpu_busy_us(void);
+@@ -1135,7 +1135,6 @@
+ 	}
+ 	for (uint32_t c = 0; c < cpus; c++) {
+ 		cluster[c] = hakios_cpu_cluster((int)c);
+-		idle_was[c] = hakios_cpu_idle_mach((int)c);
+ 	}
+ 	/* frequency ceilings, for heat: every CPU domain at most dadacpu_khz (0: none), the GPU at most dadagpu_mhz */
+ 	{
+@@ -1170,6 +1169,7 @@
+ 	say("governor profile: YC uperf performance (10 ms window, margin 1.4x/1.8x, smooth step-down)\n");
+ 	__atomic_store_n(&g_gov_running, true, __ATOMIC_RELEASE);
+ 	at_was = mach_absolute_time();
++	for (uint32_t c = 0; c < cpus; c++) idle_was[c] = hakios_cpu_idle_at((int)c, at_was);
+ 	gpu_was = hakios_dada_gpu_busy_us();
+ 	const int32_t gpu_hot = therm_split ? MIN(hot + 50, too_hot) : hot;
+ 	say("the governor: GPU heat cap over %d, back under %d, emergency over %d (tenths of a degree)\n",
+@@ -1201,7 +1201,11 @@
+ 		if (!short_sample) {
+ 			/* each domain's busiest CPU and aggregate busy, in thousandths */
+ 			for (uint32_t c = 0; c < cpus; c++) {
+-				uint64_t idle = hakios_cpu_idle_mach((int)c), spent = idle - idle_was[c];
++				uint64_t idle = hakios_cpu_idle_at((int)c, now);
++				/* Do not turn a regressed cumulative value into an unsigned
++				 * full-window idle sample, nor charge the same idle time twice. */
++				if (__improbable(idle < idle_was[c])) idle = idle_was[c];
++				uint64_t spent = idle - idle_was[c];
+ 				uint32_t b = spent >= elapsed ? 0 : (uint32_t)((elapsed - spent) * 1000 / elapsed);
+ 
+ 				idle_was[c] = idle;

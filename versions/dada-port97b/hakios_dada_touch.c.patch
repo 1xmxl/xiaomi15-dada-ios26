@@ -1,0 +1,15 @@
+--- a/hakios_dada_touch.c
++++ b/hakios_dada_touch.c
+@@ -615,7 +615,11 @@
+ 		uint8_t out = tx ? tx[i] : 0xff, in = 0;
+ 
+ 		for (int bit = 7; bit >= 0; bit--) {
+-			gpio_set(PIN_MOSI, out >> bit & 1);
++			/* A read clocks out all ones. TLMM retains the level between
++			 * edges. Keep every ordering read and both half-cycle waits. */
++			if (tx || (i == 0 && bit == 7)) {
++				gpio_set(PIN_MOSI, out >> bit & 1);
++			}
+ 			(void)gpio_get(PIN_MISO);
+ 			bitbang_wait();
+ 			gpio_set(PIN_CLK, true);

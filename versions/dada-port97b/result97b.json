@@ -1,0 +1,43 @@
+{
+  "standalone": true,
+  "mode": "NR5G-SA",
+  "radio_start_ms": [
+    602
+  ],
+  "ps_attached": true,
+  "registered_checks_s": [
+    5,
+    20,
+    50
+  ],
+  "primary_sim": 1,
+  "bridge_tested": false,
+  "cellular_data_verified": false,
+  "voice_verified": false,
+  "sms_verified": false,
+  "peak_tested": false,
+  "shutdown_verified": true,
+  "efs_modified_bytes": 0,
+  "usb_snapshots": 24,
+  "usb_errors": 0,
+  "touch_polls": [
+    6681,
+    13148,
+    19530
+  ],
+  "governor_pairs": 82,
+  "battery_decicelsius": [
+    300,
+    330,
+    330,
+    320,
+    310,
+    320,
+    320,
+    320,
+    310,
+    310,
+    310
+  ],
+  "log_sha256": "0a4b2a64ade9345c026871075760cc3bbd2ab0dd750d1566311e62e284c85056"
+}

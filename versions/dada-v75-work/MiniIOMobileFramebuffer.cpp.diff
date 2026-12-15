@@ -1,0 +1,55 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -383,6 +383,7 @@
+ 	MiniIOSurface * fScanRetiringSurface;
+ 	MiniIOSurface * fScanDeferred;
+ 	uint32_t        fScanDeferredCount;
++	uint32_t        fScanPreempted, fScanRetried;
+ 	IOLock *        fRetireLock;
+ 	bool            fRetireStarted;
+ 	uint64_t        fRetireGen, fRetireDoneGen;
+@@ -1596,6 +1597,7 @@
+ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+ {
+ 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
++	uint32_t observed[SWAP_LAYERS] = {};
+ 	uint64_t began = mach_absolute_time(), nanos, ready, shown, drawn;
+ 	const uint64_t traceStart = gVSyncTrace && traceTouch(began) ? began : 0;
+ 	uint32_t layers = 0;
+@@ -1655,7 +1657,9 @@
+ 	}
+ 	const uint64_t traceStale = traceStart != 0 ? mach_absolute_time() : 0;
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+-		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
++		if (surfaces[layer] == NULL) continue;
++		observed[layer] = __atomic_load_n(&surfaces[layer]->drawn, __ATOMIC_ACQUIRE);
++		if (!MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
+ 			IOLog("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; keeping previous frame\n",
+ 			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
+ 			return;
+@@ -1749,6 +1753,25 @@
+ 		const bool fullDst = (d[0] == 0 && d[1] == 0 &&
+ 		    ((d[2] == 0 && d[3] == 0) || ((uint32_t) d[2] == fWidth && (uint32_t) d[3] == fHeight)));
+ 		if (fullDst) {
++			/* A newer draw may arrive between the layer waits and presentation.
++			 * Recheck only input surfaces. A delayed frame cannot spend a second
++			 * wait budget under fLock or fall through to the CPU copy path. */
++			MiniIOSurface *candidate = fRetained[singleIdx].surface;
++			if (candidate == surfaces[singleIdx] && candidate->splashSlot >= 0) {
++				const uint32_t latest = __atomic_load_n(&candidate->drawn, __ATOMIC_ACQUIRE);
++				if (latest != observed[singleIdx]) {
++					++fScanRetried;
++					if (!MiniIOSurfaceDrawn(candidate, 0)) {
++						++fScanPreempted;
++						if (fScanPreempted <= 4 || (fScanPreempted & 63u) == 0)
++							redwood_tl("v75 hold swap=%u sid=%u slot=%d before=%u after=%u checks=%u held=%u\n",
++							    swapWord(swap, SWAP_ID), candidate->sid, (int)candidate->splashSlot,
++							    observed[singleIdx], latest, fScanRetried, fScanPreempted);
++						IOLockUnlock(fLock);
++						return;
++					}
++				}
++			}
+ 			scanned = scanout(fRetained[singleIdx].surface, fRetained[singleIdx].src, fRetained[singleIdx].dst);
+ 		}
+ 	}

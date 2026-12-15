@@ -1,0 +1,11 @@
+--- a/ir3_sched.c
++++ b/ir3_sched.c
+@@ -632,7 +632,7 @@
+     * and prevents unacceptably large increases in register pressure from too
+     * many outstanding texture instructions.
+     */
+-   if (ctx->sy_index - ctx->first_outstanding_sy_index >= 8 && is_sy_producer(instr))
++   if (ctx->sy_index - ctx->first_outstanding_sy_index >= 4 && is_sy_producer(instr))
+       return true;
+ 
+    if (ctx->ss_index - ctx->first_outstanding_ss_index >= 8 && is_ss_producer(instr))

@@ -1,0 +1,44 @@
+--- a/hakios_dada_touch.c
++++ b/hakios_dada_touch.c
+@@ -1350,6 +1350,19 @@
+ 	return true;
+ }
+ 
++/* K90 slows idle polling. Dada has no proven IRQ wake, so keep bounded
++ * polling and drain the entire queue at the original cadence on activity. */
++static uint32_t
++d97_touch_wait(unsigned *idle, uint32_t base, bool active, bool dark)
++{
++	if (active || base != 2000u) {
++		*idle = 0;
++		return base;
++	}
++	if (*idle < 80u) ++*idle;
++	return *idle < 80u ? base : (dark ? 8000u : 4000u);
++}
++
+ static void
+ dada_touch_thread(__unused void *parameter, __unused wait_result_t result)
+ {
+@@ -1396,7 +1409,7 @@
+ 		 * frames among them, tens a second), and one read per look let the queue overflow and drop
+ 		 * the touch reports. (The interrupt line, gpio162, has not been seen low here: not relied on.)
+ 		 */
+-		(void)idle;
++		unsigned before = seen.messages, bad = seen.bad;
+ 		for (int n = 0; n < 32 && poll_once(); n++) {
+ 		}
+ 		if (mach_absolute_time() >= next_report) {
+@@ -1405,7 +1418,11 @@
+ 			    "the last at %u, %u; interrupt line %s\n", seen.messages, seen.polls, seen.touch_reports, seen.other,
+ 			    seen.bad, seen.touches, seen.last_x, seen.last_y, gpio_get(PIN_INT) ? "high" : "low");
+ 		}
+-		sleep_us(poll_us);
++		bool active = before != seen.messages || bad != seen.bad;
++		for (unsigned i = 0; i < MAX_OBJECTS && !active; ++i) active = down[i];
++		extern bool hakios_dada_panel_is_off(void) __attribute__((weak));
++		bool dark = !active && idle >= 79u && hakios_dada_panel_is_off && hakios_dada_panel_is_off();
++		sleep_us(d97_touch_wait(&idle, poll_us, active, dark));
+ 	}
+ }
+ 

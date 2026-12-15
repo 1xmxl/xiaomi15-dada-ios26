@@ -1,0 +1,370 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -283,9 +283,16 @@
+ 	uint32_t lookups, probes, hits;
+ } gGPUStat;
+ /* The lock-free fence waiter runs concurrently with the periodic stats reset. */
++static uint32_t asyncOver, shortExpired, retryExpired;
+ static uint32_t asyncWaits, fenceZero, fenceZeroExpired, fenceTimed, fenceTimedExpired, cpuPrepExpired;
+ static uint64_t asyncWaiting;
+ static uint32_t v73TimedOut, v73PrepBusy;
++/* A retry of a wait which already exhausted its budget should park on the
++ * hardware interrupt immediately. This hint may race: no hint completes a fence. */
++static uint32_t retryFence[2], retryParks;
++static uint32_t ringRescans, ringSlow, ringTimeout, ringInvalid;
++static uint64_t ringPeak;
++static TUNABLE(uint32_t, gGPURetryPark, "gpu_retry_park", 1);
+ 
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+ static bool
+@@ -376,7 +383,7 @@
+ 
+ /* Lock-free microsecond fence wait (from nx789j wave21): never holds gGPULock while polling or sleeping. */
+ static bool
+-gpuWaitLockFree(uint32_t fence, uint64_t timeout_us)
++gpuWaitLockFree(uint32_t fence, uint64_t timeout_us, bool retry = false)
+ {
+ 	if (fence == 0 || redwood_gpu_done(fence)) {
+ 		return true;
+@@ -390,6 +397,10 @@
+ 	nanoseconds_to_absolutetime(timeout_us * NSEC_PER_USEC, &patience);
+ 	const bool irq_wait = hakios_dada_gpu_fence_irq_active();
+ 	uint32_t spin_us = MIN(gGPUWaitSpinUs, irq_wait ? 60u : 500u);
++	if (retry && irq_wait && spin_us != 0 && gGPURetryPark) {
++		spin_us = 0;
++		__atomic_fetch_add(&retryParks, 1u, __ATOMIC_RELAXED);
++	}
+ 	if (spin_us != 0) {
+ 		nanoseconds_to_absolutetime((uint64_t) spin_us * NSEC_PER_USEC, &spin_limit);
+ 		if (spin_limit > patience) {
+@@ -504,27 +515,44 @@
+ 	return true;
+ }
+ 
++static uint32_t displayRechecks, displayRejected;
+ bool
+ MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
+ {
+-	uint32_t fence = __atomic_load_n(&surface->drawn, __ATOMIC_ACQUIRE);
+-
+-	if (fence == 0 || gGPULock == NULL || !redwood_gpu_ready()) {
+-		return true;
+-	}
+-	uint32_t raw[2] = { fence, 0 };
+-	uint32_t dedup[2] = { 0, 0 };
+-	uint32_t n = 1;
+-	if (dada_gpu_rings()) {
+-		IOLockLock(gGPULock);
+-		raw[0] = surface->drawnOn[0];
+-		raw[1] = surface->drawnOn[1];
++	if (__atomic_load_n(&surface->drawn, __ATOMIC_ACQUIRE) == 0) return true;
++	if (gGPULock == NULL || !redwood_gpu_ready()) return false;
++	const uint64_t start = mach_absolute_time();
++	const uint64_t budget = MIN(milliseconds, (uint64_t)GPU_PATIENCE_MS) * 1000ULL;
++	uint64_t used = 0;
++	for (;;) {
++		uint32_t raw[2], dedup[2];
++		/* A zero deadline may be a last-moment check under the presenter's
++		 * lock. Never take a blocking GPU lock in that case. */
++		if (budget == 0) {
++			if (!IOLockTryLock(gGPULock)) break;
++		} else {
++			IOLockLock(gGPULock);
++		}
++		const uint32_t stamp = __atomic_load_n(&surface->drawn, __ATOMIC_ACQUIRE);
++		if (dada_gpu_rings()) {
++			raw[0] = surface->drawnOn[0];
++			raw[1] = surface->drawnOn[1];
++		} else {
++			raw[0] = stamp;
++			raw[1] = 0;
++		}
+ 		IOLockUnlock(gGPULock);
+-		n = redwood_dedup_fences(raw, 2, dedup);
+-	} else {
+-		dedup[0] = fence;
+-	}
+-	return n == 0 || gpuWaitListLockFree(dedup, n, milliseconds * 1000ULL);
++		const uint32_t n = redwood_dedup_fences(raw, 2, dedup);
++		if (!n || !gpuWaitListLockFree(dedup, n, budget - used)) break;
++		if (stamp == __atomic_load_n(&surface->drawn, __ATOMIC_ACQUIRE)) return true;
++		__atomic_fetch_add(&displayRechecks, 1u, __ATOMIC_RELAXED);
++		uint64_t ns;
++		absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
++		used = ns / NSEC_PER_USEC;
++		if (used >= budget) break;
++	}
++	__atomic_fetch_add(&displayRejected, 1u, __ATOMIC_RELAXED);
++	return false;
+ }
+ 
+ /*
+@@ -607,9 +635,9 @@
+ 	static uint32_t told;
+ 	uint64_t now;
+ 
+-	gGPUStat.over++;
+-	if (told < 4) {
+-		told++;
++	__atomic_fetch_add(&asyncOver, 1u, __ATOMIC_RELAXED);
++	if (__atomic_load_n(&told, __ATOMIC_RELAXED) < 4 &&
++	    __atomic_fetch_add(&told, 1u, __ATOMIC_RELAXED) < 4) {
+ 		absolutetime_to_nanoseconds(uptime ? mach_absolute_time() : mach_continuous_time(), &now);
+ 		IOLog("RedwoodGPU: a wait for submission %u, which is not done, until %lld.%09lld s, asked for at %llu.%09llu s: "
+ 		    "over before it began\n", fence, when->seconds, when->nanoseconds, now / NSEC_PER_SEC, now % NSEC_PER_SEC);
+@@ -854,6 +882,7 @@
+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+ struct gpu_buffer {
++	uint64_t                        generation;
+ 	IOMemoryDescriptor *            memory;         /* NULL: this handle is free */
+ 	uint8_t *                       kernel;         /* where it is in the kernel */
+ 	MiniIOSurface *                 surface;        /* whose memory it is, when not its own */
+@@ -918,6 +947,7 @@
+ 	uint32_t                fNextQueue;
+ 	uint32_t                fNextBuffer;            /* where the search for a free handle starts: one given back is not the next given */
+ 	uint32_t                fBufferCount;
++	uint64_t                fBufferSerial;
+ 	uint64_t                fBufferBytes;
+ 	uint32_t                fSubmits;
+ 	uint32_t                fStrangers;             /* requests that named a buffer the client does not have */
+@@ -967,6 +997,7 @@
+ 		}
+ 	}
+ 	struct gpu_buffer * buffer(uint32_t handle);
++	IOReturn waitProducer(struct msm_gem_submit_bo *bos, uint32_t count);
+ 	struct gpu_buffer * newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t flags, uint32_t * handle,
+ 	    uint64_t shift = 0, uint64_t length = 0);
+ 	void freeBuffer(struct gpu_buffer * b, struct gpu_zpool_batch * zbatch = NULL, bool deferTlb = false);
+@@ -1145,6 +1176,7 @@
+ 		return false;
+ 	}
+ 	bzero(fSurfaceHeads, sizeof(fSurfaceHeads));
++	fBufferSerial = 0;
+ 	fBuffers = IONewZero(struct gpu_buffer, GPU_BUFFERS);
+ 	{
+ 		char name[32] = "";
+@@ -1429,6 +1461,7 @@
+ 	b->flushSize = 0;
+ 	b->surface = NULL;
+ 	b->map = NULL;
++	b->generation = ++fBufferSerial;
+ 	fBufferCount++;
+ 	fBufferBytes += size;
+ 	return b;
+@@ -1571,6 +1604,7 @@
+ 			b->size = found->size;
+ 			b->flags = found->flags;
+ 			fNextBuffer = h + 1;
++			b->generation = ++fBufferSerial;
+ 			fBufferCount++;
+ 			fBufferBytes += size;
+ 			request->handle = h + 1;
+@@ -1984,6 +2018,67 @@
+ 	return ret;
+ }
+ 
++/* The compositor on ring 0 reads surfaces produced on ring 1. Called and returned with gGPULock held.
++ * A single ticket covers all older producers on that FIFO. No buffer pointer
++ * survives unlocking. Re-resolve after every wait, including a successful one.
++ * The original sync threshold is a diagnostic, not permission to read early.
++ * Bound the WHOLE transaction even if a producer keeps posting new work. */
++IOReturn
++RedwoodGPUUserClient::waitProducer(struct msm_gem_submit_bo *bos, uint32_t count)
++{
++	uint64_t start = 0, elapsed = 0, spent = 0;
++	const uint64_t soft = (uint64_t)MIN(gGPURingSyncMs, 250u) * 1000ULL;
++	const uint64_t budget = 250000ULL;
++	bool waited = false, ok = false, invalid = false;
++	for (;;) {
++		if (fBuffers == NULL || !redwood_gpu_ready() || gGPUReported || !dada_gpu_rings()) break;
++		uint32_t newest = 0;
++		for (uint32_t i = 0; i < count; ++i) {
++			struct gpu_buffer *b = buffer(bos[i].handle);
++			/* The caller owns this copyin array. Its presumed addresses are unused.
++			 * No pointer crosses a lock drop, even if a handle is recycled in place. */
++			if (!b || (waited && bos[i].presumed != b->generation)) {
++				invalid = true;
++				break;
++			}
++			if (!waited) bos[i].presumed = b->generation;
++			if (!b->surface) continue;
++			uint32_t ticket = b->surface->drawnOn[1];
++			if (ticket && (!newest || (int32_t)(ticket - newest) > 0)) newest = ticket;
++		}
++		if (invalid) break;
++		if (!newest || redwood_gpu_done(newest)) { ok = true; break; }
++		if (!waited) {
++			start = mach_absolute_time();
++			waited = true;
++		} else {
++			absolutetime_to_nanoseconds(mach_absolute_time() - start, &elapsed);
++			if (elapsed / NSEC_PER_USEC >= budget) break;
++		}
++		const uint64_t remaining = budget - elapsed / NSEC_PER_USEC;
++		IOLockUnlock(gGPULock);
++		const bool done = gpuWaitLockFree(newest, remaining);
++		IOLockLock(gGPULock);
++		ringRescans++;
++		if (!done && !redwood_gpu_done(newest)) break;
++	}
++	if (waited) {
++		spent = mach_absolute_time() - start;
++		gGPURingSyncWaits++;
++		gGPURingSyncWaited += spent;
++		absolutetime_to_nanoseconds(spent, &elapsed);
++		if (elapsed / NSEC_PER_USEC >= soft) ringSlow++;
++		ringPeak = MAX(ringPeak, elapsed / NSEC_PER_USEC);
++	}
++	if (invalid) {
++		ringInvalid++;
++	} else if (!ok) {
++		if (++ringTimeout <= 4 || ringTimeout % 64 == 0)
++			redwood_tl("v75 producer blocked count=%u waited_us=%llu\n", ringTimeout, elapsed / NSEC_PER_USEC);
++	}
++	return ok ? kIOReturnSuccess : (invalid ? kIOReturnBadArgument : kIOReturnTimeout);
++}
++
+ IOReturn
+ RedwoodGPUUserClient::submit(struct msm_gem_submit * request)
+ {
+@@ -2020,33 +2115,13 @@
+ 		gGPUFairWaits++;
+ 		gGPUFairWaited += mach_absolute_time() - waited;
+ 	}
+-	if (gGPURingSyncMs != 0 && !fYields && dada_gpu_rings()) {
+-		/*
+-		 * v38 (nx789j wave22): collapse all in-flight Ring-1 surface fences into the single newest
+-		 * Ring-1 FIFO ticket (no 16-fence cap) and wait completely lock-free outside gGPULock.
+-		 */
+-		uint32_t newest_r1 = 0;
+-		for (uint32_t i = 0; i < request->nr_bos; i++) {
+-			struct gpu_buffer * b = buffer(bos[i].handle);
+-			if (b != NULL && b->surface != NULL) {
+-				uint32_t f1 = b->surface->drawnOn[1];
+-				if (f1 != 0 && f1 != newest_r1 && !redwood_gpu_done(f1)) {
+-					if (newest_r1 == 0 || (int32_t)(f1 - newest_r1) > 0) {
+-						newest_r1 = f1;
+-					}
+-				}
+-			}
+-		}
+-		if (newest_r1 != 0) {
+-			uint64_t waited = mach_absolute_time();
+-			uint64_t limit_us = (uint64_t)MIN(gGPURingSyncMs, 250u) * 1000ULL;
+-			IOLockUnlock(gGPULock);
+-			(void)gpuWaitLockFree(newest_r1, limit_us);
+-			IOLockLock(gGPULock);
+-			gGPURingSyncWaits++;
+-			gGPURingSyncWaited += mach_absolute_time() - waited;
+-		}
+-	}
++	if (gGPURingSyncMs != 0 && !fYields && dada_gpu_rings() &&
++	    (ret = waitProducer(bos, request->nr_bos)) != kIOReturnSuccess) {
++		request->fence = 0;
++		IOLockUnlock(gGPULock);
++		goto out;
++	}
++	ret = kIOReturnBadArgument;
+ 	/*
+ 	 * The GPU reads memory and writes memory. What this processor's cache holds of an IOSurface
+ 	 * (somebody has written it, or has read it, as the display's driver does, and the GPU is to
+@@ -2194,15 +2269,14 @@
+ 		if (b != NULL) {
+ 			b->fence = request->fence;
+ 			if (b->surface != NULL) {
+-				b->surface->drawn = request->fence;
+ 				/*
+ 				 * (with two rings, also as the last of its ring: a surface named on both is drawn when both are done.
+-				 * Nothing here orders the GPU's own work across the rings: backboardd reading a surface that a program
+-				 * on ring 1 is still drawing reads it as it is then -- with one ring, the order of submission did that)
++				 * waitProducer orders the compositor after the current application producers on ring 1.)
+ 				 */
+ 				if (dada_gpu_rings()) {
+ 					b->surface->drawnOn[request->fence & 1] = request->fence;
+ 				}
++				__atomic_store_n(&b->surface->drawn, request->fence, __ATOMIC_RELEASE);
+ 			}
+ 		}
+ 	}
+@@ -2225,6 +2299,7 @@
+ 		uint32_t timed, by[7];
+ 
+ 		absolutetime_to_nanoseconds(gGPUStat.flushing, &flushing);
++		gGPUStat.over = __atomic_exchange_n(&asyncOver, 0u, __ATOMIC_RELAXED);
+ 		gGPUStat.waits += __atomic_exchange_n(&asyncWaits, 0u, __ATOMIC_RELAXED);
+ 		gGPUStat.waiting += __atomic_exchange_n(&asyncWaiting, 0ULL, __ATOMIC_RELAXED);
+ 		absolutetime_to_nanoseconds(gGPUStat.waiting, &waiting);
+@@ -2265,6 +2340,11 @@
+ 			char by_pid[256];
+ 
+ 			dada_gpu_worked_by(by_pid, sizeof(by_pid));
++			if (by_pid[0]) {
++				uint64_t when;
++				absolutetime_to_nanoseconds(mach_absolute_time(), &when);
++				redwood_tl("v75 bypid us=%llu%s\n", when / 1000, by_pid);
++			}
+ 			IOLog("RedwoodGPU: the GPU's time by process:%s\n", by_pid);
+ 			if (gGPUFairMs != 0) {
+ 				uint64_t waited;
+@@ -2297,6 +2377,20 @@
+ 		    v73At / 1000, gGPUStat.submissions, gGPUStat.maxBO, gGPUStat.maxCmd, gGPUStat.waits,
+ 		    waiting / 1000, flushing / 1000, __atomic_exchange_n(&v73TimedOut, 0u, __ATOMIC_RELAXED),
+ 		    __atomic_exchange_n(&v73PrepBusy, 0u, __ATOMIC_RELAXED));
++		uint64_t producerNS = 0;
++		absolutetime_to_nanoseconds(gGPURingSyncWaited, &producerNS);
++		redwood_tl("v75 polls us=%llu probe_expired=%u short_expired=%u retry_expired=%u recheck=%u reject=%u\n",
++		    v73At / 1000, gGPUStat.over, __atomic_exchange_n(&shortExpired, 0u, __ATOMIC_RELAXED),
++		    __atomic_exchange_n(&retryExpired, 0u, __ATOMIC_RELAXED),
++		    __atomic_exchange_n(&displayRechecks, 0u, __ATOMIC_RELAXED),
++		    __atomic_exchange_n(&displayRejected, 0u, __ATOMIC_RELAXED));
++		redwood_tl("v75 spans us=%llu n=%u b0=%u b1=%u b2=%u b3=%u b4=%u b5=%u b6=%u make_us=%llu\n",
++		    v73At / 1000, timed, by[0], by[1], by[2], by[3], by[4], by[5], by[6], making / 1000);
++		redwood_tl("v75 sync us=%llu waits=%llu checks=%u slow=%u refused=%u stale=%u peak_us=%llu total_us=%llu retry_park=%u\n",
++		    v73At / 1000, gGPURingSyncWaits, ringRescans, ringSlow, ringTimeout, ringInvalid, ringPeak, producerNS / 1000,
++		    __atomic_exchange_n(&retryParks, 0u, __ATOMIC_RELAXED));
++		gGPURingSyncWaits = gGPURingSyncWaited = ringPeak = 0;
++		ringRescans = ringSlow = ringTimeout = ringInvalid = 0;
+ 		redwood_tl("v74 submit us=%llu lookups=%u probes=%u hits=%u timed=%u work_us=%llu take_us=%llu\n",
+ 		    v73At / 1000, gGPUStat.lookups, gGPUStat.probes, gGPUStat.hits, timed, worked, taking / 1000);
+ 		bzero(&gGPUStat, sizeof(gGPUStat));
+@@ -2452,9 +2546,7 @@
+ 					if (gGPUFenceCounters) {
+ 						__atomic_fetch_add(&cpuPrepExpired, 1u, __ATOMIC_RELAXED);
+ 					}
+-					IOLockLock(gGPULock);
+ 					waitOver(&r.cpuPrep.timeout, fences[0]);
+-					IOLockUnlock(gGPULock);
+ 				}
+ 			}
+ 		}
+@@ -2476,8 +2568,17 @@
+ 					__atomic_fetch_add(&fenceTimed, 1u, __ATOMIC_RELAXED);
+ 				}
+ 			}
+-			if (!gpuWaitLockFree(r.waitFence.fence, patience_us)) {
+-				if (patience_us) __atomic_fetch_add(&v73TimedOut, 1u, __ATOMIC_RELAXED);
++			const uint32_t ticket = r.waitFence.fence;
++			const bool retry = patience_us != 0 && ticket != 0 &&
++			    __atomic_load_n(&retryFence[ticket & 1u], __ATOMIC_RELAXED) == ticket;
++			if (!gpuWaitLockFree(ticket, patience_us, retry)) {
++				if (patience_us && !retry)
++					__atomic_store_n(&retryFence[ticket & 1u], ticket, __ATOMIC_RELAXED);
++				if (patience_us) {
++					__atomic_fetch_add(&v73TimedOut, 1u, __ATOMIC_RELAXED);
++					if (patience_us <= 500) __atomic_fetch_add(&shortExpired, 1u, __ATOMIC_RELAXED);
++					if (retry) __atomic_fetch_add(&retryExpired, 1u, __ATOMIC_RELAXED);
++				}
+ 				if (gGPUFenceCounters) {
+ 					if (patience_us == 0) {
+ 						__atomic_fetch_add(&fenceZeroExpired, 1u, __ATOMIC_RELAXED);
+@@ -2512,9 +2613,7 @@
+ 					}
+ 				}
+ 				if (patience_us == 0) {
+-					IOLockLock(gGPULock);
+ 					waitOver(&r.waitFence.timeout, r.waitFence.fence, gGPUFenceUptime);
+-					IOLockUnlock(gGPULock);
+ 				}
+ 			}
+ 		}

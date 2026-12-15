@@ -1,0 +1,1 @@
+i=0;while [ $i -lt 580 ];do echo TS;cat /proc/uptime;cat /sys/class/thermal/thermal_zone{1,2,3,4,5,6,7,8,9,10,11,12,13,14,16,17,18,19,20,21,60}/temp;cat /sys/devices/system/cpu/cpufreq/policy[06]/scaling_{cur,max}_freq;i=$((i+1));sleep 0.25;done

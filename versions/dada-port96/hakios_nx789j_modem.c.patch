@@ -1,0 +1,242 @@
+--- a/hakios_nx789j_modem.c
++++ b/hakios_nx789j_modem.c
+@@ -5741,7 +5741,7 @@
+ 		} else {
+ 			memcpy(path, v, vl);
+ 			path[vl] = '\0';
+-			if (!m1_rmtfs_match_path(path, &is_efs, &efs_part)) {
++			if (!m1_rmtfs_match_path(path, &is_efs, &efs_part) || (is_efs && !hakios_bb_efs_ready())) {
+ 				char clean[40];
+ 				m1_sanitize_str(clean, sizeof(clean), (const uint8_t *)path, vl);
+ 				snprintf(lbuf, sizeof(lbuf),
+@@ -5902,7 +5902,7 @@
+ 		}
+ 		vf = (cid >= 1U && cid <= MPSS_RMTFS_MAX_VFILES && r->vfiles[cid - 1U].open)
+ 		    ? &r->vfiles[cid - 1U] : NULL;
+-		if (vf == NULL || r->bounce == NULL || r->bounce_sz == 0U ||
++		if (vf == NULL || (vf->use_efs && !hakios_bb_efs_ready()) || r->bounce == NULL || r->bounce_sz == 0U ||
+ 		    r->ops.write_shared == NULL || r->ops.zero_shared == NULL || r->ops.read_shared == NULL ||
+ 		    !m1_tlv_find(tlvs, tlv_len, 0x03U, &iv, &ivl) || ivl < 1U ||
+ 		    1U + (uint32_t)iv[0] * 12U > (uint32_t)ivl) {
+@@ -5915,7 +5915,7 @@
+ 			uint64_t total_bytes = 0ULL;
+ 			uint64_t batch_rd_bytes = 0ULL, batch_wr_bytes = 0ULL;
+ 
+-			if (direction != 0U && vf->use_efs && hakios_bb_efs_ready()) {
++			if (direction != 0U && vf->use_efs) {
+ 				m1_rmtfs_efs_write_batch(r, vf, iv, count, res,
+ 				    &first_sec, &first_phys, &total_bytes);
+ 			} else for (uint8_t e = 0U; e < count && res[0] == 0U; e++) {
+@@ -5956,7 +5956,7 @@
+ 					break;
+ 				}
+ 
+-				if (vf->use_efs && hakios_bb_efs_ready()) {
++				if (vf->use_efs) {
+ 					uint64_t psz = hakios_bb_efs_size(vf->efs_part);
+ 					uint64_t done = 0ULL;
+ 
+@@ -8705,39 +8705,30 @@
+ 	uint64_t stable_since_ms;
+ };
+ 
++/* Dada: never use a timeout as proof of service readiness. */
+ static bool
+-mpss_bb_ready_eval(struct mpss_bb_ready_gate *gate, bool bb_bridge_active,
+-    bool core_qmi_ok, bool min_qmi_ok, bool ipa_enabled, bool ipa_dpm_ok,
+-    uint64_t t_ready_ms, uint64_t now)
+-{
+-	if (gate == NULL || !bb_bridge_active || gate->published) {
++d96_gate_valid(struct mpss_bb_ready_gate *gate, bool core, bool efs,
++    bool ipa_enabled, bool data)
++{
++	if (!core || !efs || (ipa_enabled && !data)) {
++		memset(gate,0,sizeof(*gate));
+ 		return false;
+ 	}
+-	if (core_qmi_ok) {
+-		if (!gate->core_seen) {
+-			gate->core_seen = true;
+-			gate->core_first_ms = now;
+-		}
+-		bool ipa_wait_expired = (now >= gate->core_first_ms) &&
+-		    ((now - gate->core_first_ms) >= MPSS_BB_READY_IPA_WAIT_MS);
+-		if (!ipa_enabled || ipa_dpm_ok || ipa_wait_expired) {
+-			if (!gate->stable_seen) {
+-				gate->stable_seen = true;
+-				gate->stable_since_ms = now;
+-			}
+-			if (now >= gate->stable_since_ms &&
+-			    (now - gate->stable_since_ms) >= MPSS_BB_READY_STABLE_MS) {
+-				gate->published = true;
+-				return true;
+-			}
+-		}
+-	}
+-	if (min_qmi_ok && now >= t_ready_ms &&
+-	    (now - t_ready_ms) >= MPSS_BB_READY_FALLBACK_MS) {
+-		gate->published = true;
+-		return true;
+-	}
+-	return false;
++	return true;
++}
++
++static bool
++mpss_bb_ready_eval(struct mpss_bb_ready_gate *gate, uint64_t now)
++{
++	if (gate->published) return false;
++	if (!gate->stable_seen || now < gate->stable_since_ms) {
++		gate->core_seen = gate->stable_seen = true;
++		gate->core_first_ms = gate->stable_since_ms = now;
++		return false;
++	}
++	if (now - gate->stable_since_ms < MPSS_BB_READY_STABLE_MS) return false;
++	gate->published = true;
++	return true;
+ }
+ 
+ #define MPSS_BB_SSR_ONLINE_TMO_MS      1000ULL
+@@ -13552,6 +13543,8 @@
+ 		q->svcs++;
+ 		/* Wave 22: Per-service QRTR NEW_SERVER spam omitted; core/tftp/ipa summary + M3 ready report readiness. */
+ 		redwood_gps_on_qrtr_server(svc, inst, node, port);
++		if (ctx->bb_bridge_active && (svc==QMI_SVC_DMS || svc==QMI_SVC_UIM || svc==QMI_SVC_NAS) &&
++		    (node != 0 || !port)) break;
+ 		if (svc == QMI_SVC_DMS && !q->dms_found) {
+ 			q->dms_found = true;
+ 			q->dms_node = node;
+@@ -13614,6 +13607,14 @@
+ 	}
+ 	case QRTR_PKT_DEL_SERVER: {
+ 		uint32_t svc = ctrl.w[0], node = ctrl.w[2], port = ctrl.w[3];
++		if (ctx->bb_bridge_active && !node) {
++			if (svc==QMI_SVC_DMS && q->dms_port==port) q->dms_found=false;
++			if (svc==QMI_SVC_UIM && q->uim_port==port) q->uim_found=false;
++			if (svc==QMI_SVC_NAS && ctx->m2.nas.port==port) {
++				q->nas_found=false;
++				ctx->m2.nas.found=false;
++			}
++		}
+ 		if (ctx->ipa_hw_started && svc == QMI_SVC_IPA && ctx->ipa_mpss_found &&
+ 		    node == ctx->ipa_mpss_node && port == ctx->ipa_mpss_port) {
+ 			ctx->ipa_mpss_found = false;
+@@ -13692,6 +13693,14 @@
+ 		}
+ 		if (bnode == 0U) {
+ 			q->hello_sent = false;
++			if (ctx->bb_bridge_active) {
++				q->dms_found=q->uim_found=q->nas_found=false;
++				ctx->m2.nas.found=ctx->wda_found=ctx->wds_found=false;
++				ctx->dpm_opened=ctx->dpm_open_sent=ctx->dpm_found=false;
++				if (ctx->bb_ready_gate.published) hakios_bb_bridge_set_modem_ready(false);
++				memset(&ctx->bb_ready_gate,0,sizeof(ctx->bb_ready_gate));
++				hakios_bb_bridge_ssr_notify();
++			}
+ 		}
+ 		say("mpss-m1:   QRTR BYE from node %u (rmtfs_reaped=%u tftp_flushed=%u/%u)\n",
+ 		    bnode, reaped, (bnode == 0U) ? tftp_act : 0U, (bnode == 0U) ? tftp_perr : 0U);
+@@ -14065,7 +14074,7 @@
+ 		return;
+ 	}
+ 
+-	/* Load M0 EFS read-only RAM shadow (if available; gracefully falls back to all-zero ephemeral RAM) */
++	/* D96: a live bridge must never use an empty substitute for calibration. */
+ 	{
+ 		int efs_rc = hakios_bb_efs_load();
+ 		efs_ready = hakios_bb_efs_ready();
+@@ -14076,6 +14085,14 @@
+ 		    (unsigned long long)(efs_ready ? hakios_bb_efs_size(HAKIOS_EFS_FS2) : 0ULL),
+ 		    (unsigned long long)(efs_ready ? hakios_bb_efs_size(HAKIOS_EFS_FSG) : 0ULL),
+ 		    (unsigned long long)(efs_ready ? hakios_bb_efs_size(HAKIOS_EFS_FSC) : 0ULL));
++	}
++
++	if (bb_bridge && (!efs_ready || hakios_bb_efs_verify() != 0 || !hakios_bb_efs_ready())) {
++		say("D96 bridge stopped: no verified EFS RAM snapshot\n");
++		mpss_m1_sync_stats(ctx,"efs_unverified",keep,ssr_max,0U,0U,t_m1_start,now_ms(),false,0U,false,-1,false,"");
++		hakios_fat16_fini(&ctx->fat);
++		kfree_data(ctx,sizeof(*ctx));
++		return;
+ 	}
+ 
+ 	if (!mpss_iomap_open(&smem_map, smem_pa, smem_sz, VM_WIMG_WCOMB) ||
+@@ -14161,7 +14178,10 @@
+ 		mpss_gl_tx_starve_reset(&ctx->gl_starve);
+ 	}
+ 	if (bb_bridge) {
+-		(void)hakios_bb_bridge_start();
++		if (!hakios_bb_bridge_start()) {
++			say("D96 bridge publication failed\n");
++			goto final_cleanup;
++		}
+ 		hakios_bb_bridge_bind_transport(m1_bb_qrtr_tx, m1_bb_qrtr_del_client, ctx);
+ 		hakios_bb_bridge_set_uim_prov_cb(m1_bb_uim_prov_cb, NULL);
+ 		hakios_bb_bridge_set_tx_wake_cb(m1_wake_cb, NULL);
+@@ -14767,12 +14787,15 @@
+ 
+ 				/* M3 virtual baseband readiness handshake: release CommCenter once core QMI (+IPA/DPM) settled */
+ 				bool ssr_online_hold = false;
+-				if (ctx->bb_bridge_active && !ctx->bb_ready_gate.published) {
+-					bool core_ok = qmip->dms_found && qmip->nas_found && qmip->uim_found &&
+-					    ctx->wds_found && ctx->wda_found;
+-					bool min_ok = qmip->dms_found && qmip->uim_found;
+-					bool ipa_dpm_ok = mpss_m4_ipa_is_data_ready(ctx) && ctx->dpm_opened;
+-
++				bool core_ok = qmip->dms_found && qmip->nas_found && qmip->uim_found &&
++				    ctx->wds_found && ctx->wda_found;
++				bool ipa_dpm_ok = ctx->bb_bridge_active && ctx->dpm_found && ctx->dpm_opened &&
++				    mpss_m4_ipa_is_data_ready(ctx);
++				bool published96 = ctx->bb_ready_gate.published;
++				if (ctx->bb_bridge_active && !d96_gate_valid(&ctx->bb_ready_gate,core_ok,
++				    ctx->efs_ready && hakios_bb_efs_ready(),ctx->ipa_enabled,ipa_dpm_ok)) {
++					if (published96) hakios_bb_bridge_set_modem_ready(false);
++				} else if (ctx->bb_bridge_active && !published96) {
+ 					if (ctx->ssr_tr.total_restarts > 0U) {
+ 						bool efs_ok = ctx->efs_ready && hakios_bb_efs_ready();
+ 						bool want_online = hakios_bb_bridge_want_online_after_ssr();
+@@ -14806,12 +14829,11 @@
+ 							ssr_online_hold = true;
+ 						} else if (sact == MPSS_SSR_ONLINE_TIMEOUT) {
+ 							ctx->bb_ssr_online_done = true;
+-							say("mpss-m1:   SSR boot #%u DMS ONLINE restore timeout (>=%llu ms) -> releasing modem_ready=1\n",
++							say("mpss-m1:   SSR boot #%u DMS ONLINE restore timeout (>=%llu ms) -> awaiting stable services\n",
+ 							    attempt, (unsigned long long)MPSS_BB_SSR_ONLINE_TMO_MS);
+ 						}
+ 					}
+-					if (!ssr_online_hold && mpss_bb_ready_eval(&ctx->bb_ready_gate, true, core_ok, min_ok,
+-					    ctx->ipa_enabled, ipa_dpm_ok, t_sess, now)) {
++					if (!ssr_online_hold && mpss_bb_ready_eval(&ctx->bb_ready_gate, now)) {
+ 						hakios_bb_bridge_set_modem_ready(true);
+ 						say("mpss-m1:   M3 baseband bridge -> modem_ready=1 (+%llu ms, dms=%u nas=%u uim=%u wds=%u wda=%u dpm=%u ipa_rdy=%u)\n",
+ 						    (unsigned long long)(now >= t_sess ? (now - t_sess) : 0ULL),
+@@ -15448,6 +15470,17 @@
+ mpss_l1_thread(__unused void *param, __unused wait_result_t w)
+ {
+ 	uint32_t mode = mpss_probe_mode;
++	if (mode == 0U) {
++		/* Dada metadata-only worker. Never boot MPSS or load EFS payloads here. */
++		uint64_t deadline96;
++		clock_interval_to_deadline(16000, NSEC_PER_MSEC, &deadline96);
++		if (assert_wait_deadline((event_t)&mpss_probe_mode, THREAD_UNINT, deadline96) == THREAD_WAITING)
++			(void)thread_block(THREAD_CONTINUE_NULL);
++		int layout = hakios_bb_efs_check_layout();
++		say("D96 EFS metadata-only check rc=%d\n",layout);
++		thread_terminate(current_thread());
++		return;
++	}
+ 	uint32_t delay_s = mpss_l1_default_delay_s(mode, hakios_bb_bridge_enabled());
+ 	const struct hakios_soc_facts *soc = hakios_soc_facts();
+ 	const char *dev = hakios_soc_device();
+@@ -15520,7 +15553,11 @@
+ 	thread_t thread = THREAD_NULL;
+ 
+ 	if (!PE_parse_boot_argn("mpss_probe", &mode, sizeof(mode)) || mode == 0) {
+-		return;
++		uint32_t check96 = 0;
++		const char *dev96 = hakios_soc_device();
++		if (!dev96 || strcmp(dev96,"dada") ||
++		    !PE_parse_boot_argn("dada_gpt_check",&check96,sizeof(check96)) || check96 != 1u) return;
++		mode = 0;
+ 	}
+ 	if (mode > 6U) {
+ 		say("mpss-l1: refusing mpss_probe=%u (allowed: 1=L1 ro, 2=L2-A PAS preflight, 3=L2-B boot+QMI, 4=L3a pd-mapper+RAM-rmtfs+DMS/UIM, 5=M1 resident+TFTP+DHMS+EFS-RAM+SSR, 6=M1+M2 UIM/NAS diag)\n", mode);

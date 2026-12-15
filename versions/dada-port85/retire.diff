@@ -1,0 +1,222 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -103,7 +103,7 @@
+ 
+ #define FRAME_TIMES             64                      /* milliseconds told apart between two frames */
+ #define FRAME_PAUSE             90                      /* from so many on, nothing was moving: not a slow frame */
+-#define SWAP_GPU_MS             500                     /* a frame the GPU has not drawn by then is shown as it is */
++#define SWAP_GPU_MS             500                     /* keep the last complete frame on a timeout */
+ #define SWAP_NEW_MS             33                      /* ... and one not yet given to the GPU at all is waited for this long (show()) */
+ #define SHOWN_SLOTS             8                       /* the surfaces whose last shown submission is kept (fShown) */
+ #define SWAP_HELD_MS            700                     /* a swap that cannot be taken by then is not shown at all */
+@@ -381,6 +381,8 @@
+ 	uint32_t        fScanShown, fScanCopied, fScanZcShown, fScanZcPipeFlips;
+ 	MiniIOSurface * fScanLiveSurface;
+ 	MiniIOSurface * fScanRetiringSurface;
++	MiniIOSurface * fScanDeferred;
++	uint32_t        fScanDeferredCount;
+ 	IOLock *        fRetireLock;
+ 	bool            fRetireStarted;
+ 	uint64_t        fRetireGen, fRetireDoneGen;
+@@ -400,7 +402,7 @@
+ 	void initIslandMask(void);
+ 	void latchReaper(void);
+ 	static void latchReaperMain(void * self, wait_result_t result);
+-	void drainScanRetire(void);
++	bool drainScanRetire(void);
+ 	bool scanout(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
+ };
+ 
+@@ -1353,9 +1355,12 @@
+ 		IOLockUnlock(fRetireLock);
+ 
+ 		uint64_t latchBegan = mach_absolute_time();
+-		(void) hakios_dada_scanout_wait_latch(12000);
++		bool latched = hakios_dada_scanout_wait_latch(12000);
+ 		__atomic_fetch_add(&fScanZcLatchWait, mach_absolute_time() - latchBegan, __ATOMIC_RELAXED);
+-		if (old != NULL) {
++		/* Publish the deferred reference through fRetireDoneGen under fRetireLock. */
++		if (!latched && old != NULL) {
++			fScanDeferred = old;
++		} else if (old != NULL) {
+ 			MiniIOSurfaceSetKernelUse(old, -1);
+ 			MiniIOSurfaceDrop(old);
+ 		}
+@@ -1368,21 +1373,31 @@
+ 	}
+ }
+ 
+-void
++bool
+ IOMobileFramebuffer::drainScanRetire(void)
+ {
+-	if (!fRetireStarted || fRetireLock == NULL) {
+-		return;
+-	}
+-	IOLockLock(fRetireLock);
+-	if (fRetireDoneGen != fRetireGen) {
+-		uint64_t waitBegan = mach_absolute_time();
+-		while (fRetireDoneGen != fRetireGen) {
+-			IOLockSleep(fRetireLock, &fRetireDoneGen, THREAD_UNINT);
+-		}
+-		fScanZcPipeWait += mach_absolute_time() - waitBegan;
+-	}
+-	IOLockUnlock(fRetireLock);
++	/* The presenter owns fLock. Retire at most one outstanding generation. */
++	if (fRetireStarted && fRetireLock != NULL) {
++		IOLockLock(fRetireLock);
++		if (fRetireDoneGen != fRetireGen) {
++			uint64_t waitBegan = mach_absolute_time();
++			while (fRetireDoneGen != fRetireGen) {
++				IOLockSleep(fRetireLock, &fRetireDoneGen, THREAD_UNINT);
++			}
++			fScanZcPipeWait += mach_absolute_time() - waitBegan;
++		}
++		IOLockUnlock(fRetireLock);
++	}
++	if (fScanDeferred != NULL) {
++		const bool done = hakios_dada_scanout_wait_latch(20000);
++		if (++fScanDeferredCount <= 4 || fScanDeferredCount % 64 == 0)
++			redwood_tl("v74 retire retries=%u done=%u sid=%u\n", fScanDeferredCount, (unsigned)done, fScanDeferred->sid);
++		if (!done) return false;
++		MiniIOSurfaceSetKernelUse(fScanDeferred, -1);
++		MiniIOSurfaceDrop(fScanDeferred);
++		fScanDeferred = NULL;
++	}
++	return true;
+ }
+ 
+ /*
+@@ -1403,9 +1418,7 @@
+ 		const bool pipeWanted = (gScanZcPipe == 1u) || (gScanZcPipe >= 2u && hakios_dada_scanout_zc_slot_count() >= 3u);
+ 		const bool usePipe = fRetireStarted && pipeWanted;
+ 
+-		if (usePipe) {
+-			drainScanRetire();
+-		}
++		if (!drainScanRetire()) return false;
+ 		uint64_t flipBegan = mach_absolute_time();
+ 		if (fIsland.h != 0 && s->pixels() != NULL &&
+ 		    s->info.height >= (uint32_t)(fIsland.y0 + fIsland.h) &&
+@@ -1416,13 +1429,31 @@
+ 			}
+ 			__asm__ volatile ("dsb sy" ::: "memory");
+ 		}
+-		if (!hakios_dada_scanout_present_slot(s->splashSlot, s->info.bytesPerRow, s->info.width, s->info.height)) return false;
++		MiniIOSurface * held = NULL;
++		if (fScanLiveSurface != s) {
++			held = MiniIOSurfaceCopy(s->sid);
++			if (held != s) {
++				if (held != NULL) MiniIOSurfaceDrop(held);
++				return false;
++			}
++			MiniIOSurfaceSetKernelUse(held, 1);
++		}
++		if (!fGraphics) {
++			PE_initialize_console(NULL, kPEGraphicsMode);
++			fGraphics = true;
++		}
++		if (!hakios_dada_scanout_present_slot(s->splashSlot, s->info.bytesPerRow, s->info.width, s->info.height)) {
++			if (held != NULL) {
++				MiniIOSurfaceSetKernelUse(held, -1);
++				MiniIOSurfaceDrop(held);
++			}
++			return false;
++		}
+ 		fScanCopying += mach_absolute_time() - flipBegan;
+ 		MiniIOSurface * prev = NULL;
+-		if (fScanLiveSurface != s) {
+-			MiniIOSurface * held = MiniIOSurfaceCopy(s->sid);
+-			if (held != NULL) MiniIOSurfaceSetKernelUse(held, 1);
+-			prev = fScanLiveSurface; fScanLiveSurface = held;
++		if (held != NULL) {
++			prev = fScanLiveSurface;
++			fScanLiveSurface = held;
+ 		}
+ 		if (usePipe) {
+ 			IOLockLock(fRetireLock);
+@@ -1433,10 +1464,14 @@
+ 			fScanZcPipeFlips++;
+ 		} else if (prev != NULL) {
+ 			uint64_t latchBegan = mach_absolute_time();
+-			(void) hakios_dada_scanout_wait_latch(12000);
++			bool latched = hakios_dada_scanout_wait_latch(12000);
+ 			__atomic_fetch_add(&fScanZcLatchWait, mach_absolute_time() - latchBegan, __ATOMIC_RELAXED);
+-			MiniIOSurfaceSetKernelUse(prev, -1);
+-			MiniIOSurfaceDrop(prev);
++			if (latched) {
++				MiniIOSurfaceSetKernelUse(prev, -1);
++				MiniIOSurfaceDrop(prev);
++			} else {
++				fScanDeferred = prev;
++			}
+ 		}
+ 		fScanZcShown++;
+ 		if (++fScanShown % 600 == 1) {
+@@ -1452,7 +1487,7 @@
+ 		}
+ 		return true;
+ 	}
+-	drainScanRetire();
++	if (!drainScanRetire()) return false;
+ 	if ((buffer = hakios_dada_scanout_buffer(bytes)) == NULL) return false;
+ 	/*
+ 	 * What the GPU drew is in memory and not in this processor's cache, which may still hold lines of the surface
+@@ -1524,8 +1559,16 @@
+ 		__asm__ volatile ("dsb sy" ::: "memory");
+ 	}
+ 	fScanCopying += mach_absolute_time() - began;
++	if (!fGraphics) {
++		PE_initialize_console(NULL, kPEGraphicsMode);
++		fGraphics = true;
++	}
+ 	if (!hakios_dada_scanout_show(s->info.bytesPerRow, s->info.width, s->info.height)) {
+ 		return false;
++	}
++	if (fScanLiveSurface != NULL) {
++		fScanDeferred = fScanLiveSurface;
++		fScanLiveSurface = NULL;
+ 	}
+ 	if (++fScanShown % 600 == 1) {
+ 		absolutetime_to_nanoseconds(fScanCopying, &nanos);
+@@ -1613,8 +1656,9 @@
+ 	const uint64_t traceStale = traceStart != 0 ? mach_absolute_time() : 0;
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+ 		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
+-			IOLog("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; shown as it is\n",
++			IOLog("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; keeping previous frame\n",
+ 			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
++			return;
+ 		}
+ 	}
+ 	ready = mach_absolute_time();
+@@ -1713,13 +1757,17 @@
+ 			IOLog("MiniIOMobileFramebuffer: swap %u is copied by the CPU (surfaces %u %u %u %u)\n", swapWord(swap, SWAP_ID),
+ 			    fRetained[0].sid, fRetained[1].sid, fRetained[2].sid, fRetained[3].sid);
+ 		}
+-		drainScanRetire();
+-		if (!hakios_dada_scanout_panel()) {
++		if (!drainScanRetire() || !hakios_dada_scanout_panel()) {
+ 			if (gTouchLat) {
+ 				redwood_tl("tl: scanout skipped swap %u while flip pending\n", swapWord(swap, SWAP_ID));
+ 			}
+ 			IOLockUnlock(fLock);
+ 			return;
++		}
++		if (fScanLiveSurface != NULL) {
++			MiniIOSurfaceSetKernelUse(fScanLiveSurface, -1);
++			MiniIOSurfaceDrop(fScanLiveSurface);
++			fScanLiveSurface = NULL;
+ 		}
+ 	}
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+@@ -1897,7 +1945,7 @@
+ 
+ 	if (fb != NULL && fb->fScan) {
+ 		IOLockLock(fb->fLock);
+-		hakios_dada_scanout_end(fb->fBase, fb->fRowBytes);
++		if (fb->drainScanRetire()) hakios_dada_scanout_end(fb->fBase, fb->fRowBytes);
+ 		fb->fScan = false;
+ 		IOLockUnlock(fb->fLock);
+ 	}
+

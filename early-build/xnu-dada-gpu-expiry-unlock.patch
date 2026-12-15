@@ -1,0 +1,104 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -264,7 +264,7 @@
+ 	uint32_t releaseDeferred;
+ 	uint32_t compositorPoolByteEvictions;
+ 	uint32_t compositorPoolSlotEvictions;
+-	uint32_t keptAgeRaces, keptAgeMatches;
++	uint32_t keptAgeRaces, keptAgeMatches, expiredKeptInline, expiredKeptDeferred;
+ } gGPUStat;
+ 
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+@@ -698,6 +698,7 @@
+ #define GPU_KEPT_COMPOSITOR_BYTES (256ull << 20)
+ static TUNABLE(uint32_t, gGPUCompositorPool, "gpu_compositor_pool_256", 0);
+ static TUNABLE(uint32_t, gGPUKeptAgeGuard, "gpu_kept_age_guard", 1);
++static TUNABLE(uint32_t, gGPUSeparateExpiryRelease, "gpu_kept_expiry_outside_lock", 0);
+ #define GPU_KEPT_SECONDS        60              /* a buffer not asked for again in so long is let go */
+ #define GPU_KEEP_FROM           (256u << 10)    /* bytes: smaller ones are not worth it */
+ static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
+@@ -727,7 +728,7 @@
+ 	void freeBuffer(struct gpu_buffer * b, gpu_release_batch *batch = NULL);
+ 	bool keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags);
+ 	IOReturn hostBuffer(struct redwood_host * request);
+-	void dropKept(struct gpu_kept * k);
++	void dropKept(struct gpu_kept * k, IOMemoryDescriptor ** deferred = NULL);
+ 	void reap(gpu_release_batch *batch = NULL);
+ 	IOReturn gemNew(struct msm_gem_new * request);
+ 	IOReturn surfaceBuffer(struct redwood_surface * request);
+@@ -972,7 +973,7 @@
+ 
+ /* With the lock held. */
+ void
+-RedwoodGPUUserClient::dropKept(struct gpu_kept * k)
++RedwoodGPUUserClient::dropKept(struct gpu_kept * k, IOMemoryDescriptor ** deferred)
+ {
+ 	if (k->memory == NULL) {
+ 		return;
+@@ -981,7 +982,11 @@
+ 		redwood_gpu_unmap(k->address, k->size);
+ 		redwood_gpu_address_free(k->address, k->size);
+ 	}
+-	k->memory->release();
++	if (deferred != NULL) {
++		*deferred = k->memory;
++	} else {
++		k->memory->release();
++	}
+ 	k->memory = NULL;
+ 	fKeptBytes -= k->size;
+ }
+@@ -1037,6 +1042,9 @@
+ 	uint64_t size = round_page_64(request->size), began = mach_absolute_time();
+ 	struct gpu_buffer * b;
+ 	IOBufferMemoryDescriptor * memory;
++	IOMemoryDescriptor * expired[GPU_KEPT];
++	unsigned expiredCount = 0;
++	const bool detachExpired = gGPUSeparateExpiryRelease && !fYields;
+ 
+ 	if (size == 0 || size > GPU_BUFFER_MAX) {
+ 		return kIOReturnBadArgument;
+@@ -1061,7 +1069,14 @@
+ 		}
+ 		/* began precedes the lock acquisition. Another thread may have returned this buffer since then. */
+ 		if ((!gGPUKeptAgeGuard || !returnedWhileLocking) && began - k->since > old) {
+-			dropKept(k);
++			if (detachExpired) {
++				/* Each slot is visited once; detach only idle, already cached objects. */
++				dropKept(k, &expired[expiredCount++]);
++				gGPUStat.expiredKeptDeferred++;
++			} else {
++				dropKept(k);
++				gGPUStat.expiredKeptInline += !fYields;
++			}
+ 			continue;
+ 		}
+ 		if (matches && (found == NULL || k->since > found->since)) {
+@@ -1090,10 +1105,16 @@
+ 			if (gGPUKeep == 2 && b->kernel != NULL) {
+ 				bzero(b->kernel, (size_t) b->size);
+ 			}
++			for (unsigned i = 0; i < expiredCount; i++) {
++				expired[i]->release();
++			}
+ 			return kIOReturnSuccess;
+ 		}
+ 	}
+ 	IOLockUnlock(gGPULock);
++	for (unsigned i = 0; i < expiredCount; i++) {
++		expired[i]->release();
++	}
+ 	/*
+ 	 * dada: the memory is no task's (pageable, wired here by prepare(), mapped only into the client that asks for it), not
+ 	 * the kernel's: kernel buffers come from the kernel's shared data range, which the Metal clients' buffers filled until
+@@ -1686,6 +1707,10 @@
+ 			    gGPUStat.releaseDeferred, total / NSEC_PER_USEC, max / NSEC_PER_USEC,
+ 			    gGPUStat.compositorPoolByteEvictions, gGPUStat.compositorPoolSlotEvictions, gGPUCompositorPool ? 256u : 160u);
+ 		}
++		if (gGPUStat.expiredKeptInline || gGPUStat.expiredKeptDeferred) {
++			IOLog("RedwoodGPU: kept-expiry inline=%u deferred=%u\n",
++			    gGPUStat.expiredKeptInline, gGPUStat.expiredKeptDeferred);
++		}
+ 		if (gGPUStat.keptAgeRaces != 0) {
+ 			IOLog("RedwoodGPU: kept-age guard=%u concurrent=%u matching=%u\n",
+ 			    gGPUKeptAgeGuard != 0, gGPUStat.keptAgeRaces, gGPUStat.keptAgeMatches);

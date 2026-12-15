@@ -1,0 +1,13 @@
+--- a/hakios_soc.c
++++ b/hakios_soc.c
+@@ -182,8 +182,8 @@
+ 			name = "dada";
+ 		else if (PE_parse_boot_argn("dodge", NULL, 0) != 0)
+ 			name = "dodge";
+-		else if (PE_parse_boot_argn("fbwidth", &fbw, sizeof(fbw)) &&
+-		    PE_parse_boot_argn("fbheight", &fbh, sizeof(fbh))) {
++		else if (PE_parse_boot_argn("fbwidth", &fbw, sizeof(fbw)) && fbw != 0 &&
++		    PE_parse_boot_argn("fbheight", &fbh, sizeof(fbh)) && fbh != 0) {
+ 			for (unsigned i = 0; i < sizeof(hakios_devices) / sizeof(hakios_devices[0]); i++) {
+ 				if (hakios_devices[i].panel_width == fbw && hakios_devices[i].panel_height == fbh) {
+ 					name = hakios_devices[i].name;

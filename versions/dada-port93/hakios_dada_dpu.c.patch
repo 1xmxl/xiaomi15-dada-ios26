@@ -1,0 +1,245 @@
+--- a/hakios_dada_dpu.c
++++ b/hakios_dada_dpu.c
+@@ -97,6 +97,8 @@
+ 	int shown;                      /* the buffer on screen, -1: the boot framebuffer */
+ 	uint32_t stride, w, h;          /* ... and the picture in it */
+ 	uint32_t boot_fb_pa, zc_slots, zc_claimed;
++	uint32_t display_owned, after_latch; /* display thread, pending flips retired before reuse */
++	int copy_next;
+ 	bool splash_nc_armed, zc_nc_warned;
+ 	uint64_t shows, waits_long, zc_shows;
+ 	bool sample_latch;
+@@ -258,11 +260,66 @@
+ 	return (dpu(CTL(sc.ctl) + CTL_FLUSH) & sc.flush) == 0;
+ }
+ 
++static inline int
++dada_dpu_zc_select_slot(uint32_t claimed_mask, uint32_t zc_slots, bool on_panel)
++{
++	uint32_t limit = zc_slots > BUFFERS ? (uint32_t)BUFFERS : zc_slots;
++
++	/*
++	 * Guardrail #1: fixed slot order [0:0xfd500000, 1:0xfe200000, 2:0xfc800000].
++	 * Never claim slot 2 (reclaimed boot_fb) while DPU is still scanning out boot_fb (on_panel == true).
++	 */
++	if (on_panel && limit > BUFFERS_COPY) {
++		limit = BUFFERS_COPY;
++	}
++	for (uint32_t i = 0u; i < limit; i++) {
++		if ((claimed_mask & (1u << i)) == 0u) {
++			return (int)i;
++		}
++	}
++	return -1;
++}
++
++/* A single ownership word serializes IOSurface claims with display reservations.
++ * A bit is removed only by its owner, never on a timeout. */
++#define DADA_BOOT_BIT (1u << 2)
++static bool
++dada_hold_display(uint32_t bit)
++{
++	if ((sc.display_owned & bit) != 0u) return true;
++	uint32_t cur = __atomic_load_n(&sc.zc_claimed, __ATOMIC_ACQUIRE);
++	while ((cur & bit) == 0u) {
++		if (__atomic_compare_exchange_n(&sc.zc_claimed, &cur, cur | bit, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++			sc.display_owned |= bit;
++			return true;
++		}
++	}
++	return false;
++}
++static void
++dada_drop_display_except(uint32_t keep)
++{
++	uint32_t drop = sc.display_owned & ~keep;
++	sc.display_owned &= keep;
++	if (drop) __atomic_fetch_and(&sc.zc_claimed, ~drop, __ATOMIC_RELEASE);
++}
++bool hakios_dada_scanout_hold_panel(void);
++bool
++hakios_dada_scanout_hold_panel(void)
++{
++	return sc.zc_slots < 3u || dada_hold_display(DADA_BOOT_BIT);
++}
++void hakios_dada_scanout_cancel_panel(void);
++void hakios_dada_scanout_cancel_panel(void)
++{
++	dada_drop_display_except(sc.after_latch);
++}
++
+ /* A timeout never releases the previous scanout buffer for reuse. */
+ static bool
+ await_scanout_flush(uint32_t limit_us)
+ {
+-	if (!sc.pending) {
++	if (!__atomic_load_n(&sc.pending, __ATOMIC_ACQUIRE)) {
+ 		return true;
+ 	}
+ 	if (!flush_taken(limit_us)) {
+@@ -272,7 +329,8 @@
+ 		}
+ 		return false;
+ 	}
+-	sc.pending = false;
++	dada_drop_display_except(sc.after_latch);
++	__atomic_store_n(&sc.pending, false, __ATOMIC_RELEASE);
+ 	if (sc.sample_latch) {
+ 		uint64_t now, elapsed;
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+@@ -305,7 +363,7 @@
+ 		}
+ 	}
+ 	kick();
+-	sc.on_panel = true;
++	__atomic_store_n(&sc.on_panel, true, __ATOMIC_RELEASE);
+ }
+ 
+ int hakios_dada_scanout_init(uint64_t fb, uint32_t panel_w, uint32_t panel_h, uint32_t row_bytes, uint32_t frame_bytes);
+@@ -368,15 +426,17 @@
+ 	sc.panel_h = panel_h;
+ 
+ 	sc.boot_fb_pa = (uint32_t)fb;
++	if (!frame_bytes || frame_bytes > SPLASH_SIZE || fb < SPLASH_PHYS || fb >= SPLASH_PHYS + SPLASH_SIZE ||
++	    (uint64_t)row_bytes * panel_h > SPLASH_PHYS + SPLASH_SIZE - fb) return -1;
+ 	sc.buffer_bytes = (frame_bytes + 0xfffff) & ~0xfffffu;
+ 	at = (uint32_t)((fb + (uint64_t)row_bytes * panel_h + 0xfffff) & ~0xfffffull);
+-	if (fb < SPLASH_PHYS || at + BUFFERS_COPY * sc.buffer_bytes > SPLASH_PHYS + SPLASH_SIZE) {
++	if (fb < SPLASH_PHYS || (uint64_t)at + BUFFERS_COPY * sc.buffer_bytes > SPLASH_PHYS + SPLASH_SIZE) {
+ 		say("no room in the splash region for %u buffers of %u bytes after the framebuffer at %#llx\n", BUFFERS_COPY, sc.buffer_bytes, fb);
+ 		return -1;
+ 	}
+ 	for (unsigned i = 0; i < BUFFERS_COPY; i++) {
+ 		sc.buffer_pa[i] = at + i * sc.buffer_bytes;
+-		for (uint32_t off = 0; off < sc.buffer_bytes; off += 0x100000) {
++		for (uint32_t off = 0; off < sc.buffer_bytes; off += PAGE_SIZE) {
+ 			if (pmap_valid_address(sc.buffer_pa[i] + off)) {
+ 				say("%#x is the kernel's memory: no buffers there\n", sc.buffer_pa[i] + off);
+ 				return -1;
+@@ -389,7 +449,7 @@
+ 		(void)PE_parse_boot_argn("dadascan_zc_slots", &zc_slots_req, sizeof(zc_slots_req));
+ 		if (zc_slots_req >= 3u && fb == SPLASH_PHYS && (uint32_t)fb + sc.buffer_bytes <= at) {
+ 			bool bad = false;
+-			for (uint32_t off = 0; off < sc.buffer_bytes; off += 0x100000) if (pmap_valid_address((uint32_t)fb + off)) { bad = true; break; }
++			for (uint32_t off = 0; off < sc.buffer_bytes; off += PAGE_SIZE) if (pmap_valid_address((uint32_t)fb + off)) { bad = true; break; }
+ 			if (!bad) { sc.buffer_pa[2] = (uint32_t)fb; sc.zc_slots = 3u; }
+ 		}
+ 	}
+@@ -421,7 +481,10 @@
+ 	say("ctl%u drives pipes %#x (flush %#x%s); buffers of %u bytes at %#x and %#x\n", sc.ctl, sc.pipes, sc.flush,
+ 	    sc.need_start ? ", a start each" : "", sc.buffer_bytes, sc.buffer_pa[0], sc.buffer_pa[1]);
+ 	sc.shown = -1;
+-	sc.on_panel = true;
++	__atomic_store_n(&sc.on_panel, true, __ATOMIC_RELEASE);
++	sc.copy_next = -1;
++	if (sc.zc_slots == 3u && !hakios_dada_scanout_hold_panel()) return -1;
++	sc.after_latch = sc.display_owned;
+ 	sc.ready = true;
+ 	return 0;
+ }
+@@ -431,10 +494,13 @@
+ uint8_t *
+ hakios_dada_scanout_buffer(uint32_t bytes)
+ {
++	if (!sc.ready || !bytes || bytes > sc.buffer_bytes || !await_scanout_flush(40000)) return NULL;
+ 	int next = sc.shown == 0 ? 1 : 0;
+-	if (!sc.ready || bytes > sc.buffer_bytes) return NULL;
+-	if ((__atomic_load_n(&sc.zc_claimed, __ATOMIC_ACQUIRE) & (1u << (uint32_t)next)) != 0u) return NULL;
+-	if (!await_scanout_flush(40000)) return NULL;
++	if (!dada_hold_display(1u << next)) {
++		next ^= 1;
++		if (next == sc.shown || !dada_hold_display(1u << next)) return NULL;
++	}
++	sc.copy_next = next;
+ 	return sc.buffer[next];
+ }
+ 
+@@ -460,10 +526,7 @@
+ 	if (scan_zc_cfg == 0u || !sc.ready || mapped_bytes == 0u || mapped_bytes > sc.buffer_bytes) return -1;
+ 	uint32_t cur = __atomic_load_n(&sc.zc_claimed, __ATOMIC_RELAXED);
+ 	for (;;) {
+-		uint32_t limit = sc.zc_slots > BUFFERS ? (uint32_t)BUFFERS : sc.zc_slots;
+-		if (__atomic_load_n(&sc.on_panel, __ATOMIC_ACQUIRE) && limit > BUFFERS_COPY) limit = BUFFERS_COPY;
+-		int slot = -1;
+-		for (uint32_t i = 0u; i < limit; i++) if ((cur & (1u << i)) == 0u) { slot = (int)i; break; }
++		int slot = dada_dpu_zc_select_slot(cur, sc.zc_slots, __atomic_load_n(&sc.on_panel, __ATOMIC_ACQUIRE));
+ 		if (slot < 0) return -1;
+ 		uint32_t want = cur | (1u << (uint32_t)slot);
+ 		if (__atomic_compare_exchange_n(&sc.zc_claimed, &cur, want, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+@@ -497,7 +560,7 @@
+ bool hakios_dada_scanout_pending(void);
+ bool hakios_dada_scanout_pending(void)
+ {
+-	return sc.ready && sc.pending;
++	return sc.ready && __atomic_load_n(&sc.pending, __ATOMIC_ACQUIRE);
+ }
+ 
+ bool hakios_dada_scanout_present_slot(int slot, uint32_t stride, uint32_t w, uint32_t h);
+@@ -527,7 +590,9 @@
+ 	sc.stride = stride; sc.w = w; sc.h = h;
+ 	__atomic_store_n(&sc.on_panel, false, __ATOMIC_RELEASE);
+ 	__atomic_store_n(&sc.shown, slot, __ATOMIC_RELEASE);
+-	sc.shows++; sc.zc_shows++; sc.pending = true;
++	sc.shows++; sc.zc_shows++;
++	sc.after_latch = 0; /* IOSurface lifetime holds the slot through the flip. */
++	__atomic_store_n(&sc.pending, true, __ATOMIC_RELEASE);
+ 	if (sc.shows % 1024 == 1) say("%llu frames flipped (%llu zero-copy, %llu not taken within 40 ms)\n", sc.shows, sc.zc_shows, sc.waits_long);
+ 	return true;
+ }
+@@ -545,9 +610,11 @@
+ 	int32_t cx = ((int32_t)w - (int32_t)sc.panel_w) / 2;
+ 	uint32_t sy = h > sc.panel_h ? (h - sc.panel_h) / 2 : 0, rows = MIN(h, sc.panel_h);
+ 	uint32_t dy = h < sc.panel_h ? (sc.panel_h - h) / 2 : 0;
+-	int next = sc.shown == 0 ? 1 : 0;
+-
++	int next = sc.copy_next;
++	sc.copy_next = -1;
++	if (next < 0 || next >= BUFFERS_COPY) return false;
+ 	if (!sc.ready || cx < 0 || !await_scanout_flush(20000)) {
++		dada_drop_display_except(sc.after_latch);
+ 		return false;
+ 	}
+ 	__builtin_arm_dsb(0xf);         /* (the copy's writes out of the write buffers before the display reads them) */
+@@ -574,7 +641,7 @@
+ 		sc.programmed_at = mach_absolute_time();
+ 	}
+ 	kick();
+-	sc.on_panel = false;
++	__atomic_store_n(&sc.on_panel, false, __ATOMIC_RELEASE);
+ 	sc.shown = next;
+ 	sc.stride = stride;
+ 	sc.w = w;
+@@ -585,7 +652,8 @@
+ 	 * again (hakios_dada_scanout_buffer). Waiting here for the next refresh to take it cost some 4 ms of every frame, on the
+ 	 * window server's swap (dada g2k40s: 7.5-9 ms a frame in the display's driver, 10-30 frames a second).
+ 	 */
+-	sc.pending = true;
++	sc.after_latch = 1u << next;
++	__atomic_store_n(&sc.pending, true, __ATOMIC_RELEASE);
+ 	if (!scan_async) {
+ 		(void)await_scanout_flush(40000);
+ 	}
+@@ -607,9 +675,11 @@
+ 		return false;
+ 	}
+ 	if (!sc.on_panel) {
++		if (!hakios_dada_scanout_hold_panel()) return false;
+ 		pipes_to_panel();
+ 		sc.shown = -1;
+-		sc.pending = true;
++		sc.after_latch = DADA_BOOT_BIT;
++		__atomic_store_n(&sc.pending, true, __ATOMIC_RELEASE);
+ 	}
+ 	return await_scanout_flush(40000);
+ }
+@@ -626,6 +696,10 @@
+ 	if (!sc.ready || !await_scanout_flush(40000) || sc.on_panel || sc.shown < 0) {
+ 		return;
+ 	}
++	if (sc.buffer_pa[sc.shown] == sc.boot_fb_pa || !hakios_dada_scanout_hold_panel()) {
++		say("boot framebuffer belongs to a live surface, keeping latched frame\n");
++		return;
++	}
+ 	{
+ 		int32_t cx = ((int32_t)sc.w - (int32_t)sc.panel_w) / 2;
+ 		uint32_t rows = MIN(sc.h, sc.panel_h), dy = sc.h < sc.panel_h ? (sc.panel_h - sc.h) / 2 : 0;

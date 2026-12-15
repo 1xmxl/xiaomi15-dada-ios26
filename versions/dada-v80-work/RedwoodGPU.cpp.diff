@@ -1,0 +1,213 @@
+--- a/RedwoodGPU.cpp
++++ b/RedwoodGPU.cpp
+@@ -250,7 +250,8 @@
+ static TUNABLE(uint32_t, gGPUWaitSpinUs, "gpu_wait_spin_us", 250);
+ static TUNABLE(uint32_t, gGPUSurfaceCoherent, "gpu_surface_coherent", 0);
+ static TUNABLE(uint32_t, gGPUHostCoherent, "gpu_host_coherent", 0);
+-static TUNABLE(uint32_t, gGPUFenceUptime, "gpu_fence_uptime", 0);
++/* Turnip rw_call_inner builds selector 0x47 from CLOCK_UPTIME_RAW. */
++static TUNABLE(uint32_t, gGPUFenceUptime, "gpu_fence_uptime", 1);
+ static TUNABLE(uint32_t, gGPUFenceClockTrace, "gpu_fence_clock_trace", 0);
+ static TUNABLE(uint32_t, gGPUFenceCounters, "gpu_fence_counters", 0);
+ static TUNABLE(uint32_t, gGPUHostReadOnlyCache, "gpu_host_ro_cache", 1);
+@@ -283,10 +284,77 @@
+ 	uint32_t lookups, probes, hits;
+ } gGPUStat;
+ /* The lock-free fence waiter runs concurrently with the periodic stats reset. */
+-static uint32_t asyncOver, shortExpired, retryExpired;
++static uint32_t asyncOver;
++/* One relaxed increment per expired timed wait. Disjoint buckets make
++ * the total, <=500us, and retry counters consistent at the snapshot. */
++static uint32_t deadlineMisses[4];
++static inline void
++countDeadlineMiss(uint64_t us, bool retry)
++{
++	const unsigned bin = (retry ? 2u : 0u) | (us <= 500u ? 1u : 0u);
++	__atomic_fetch_add(&deadlineMisses[bin], 1u, __ATOMIC_RELAXED);
++}
++
++struct DeadlineSnapshot {
++	uint32_t total, shortCount, retries, shortRetries;
++};
++static inline DeadlineSnapshot
++takeDeadlineSnapshot(void)
++{
++	uint32_t bins[4];
++	for (unsigned i = 0; i < 4; ++i)
++		bins[i] = __atomic_exchange_n(&deadlineMisses[i], 0u, __ATOMIC_RELAXED);
++	return {bins[0] + bins[1] + bins[2] + bins[3], bins[1] + bins[3],
++	    bins[2] + bins[3], bins[3]};
++}
++
++/* A poller can be preempted between reading the ticket and the
++ * clock. Use a per-ring sequence. Do not spin behind another observer.
++ * Protocol data is atomic. Only the rare diagnostic uses gGPULock. */
++struct __attribute__((aligned(64))) StallWatch {
++	uint64_t sequence, since, reportedSequence;
++	uint32_t ticket;
++};
++static StallWatch stallWatch[2];
++static void
++observeStall(uint32_t ticket, unsigned ring)
++{
++	StallWatch &watch = stallWatch[ring];
++	uint64_t seq = __atomic_load_n(&watch.sequence, __ATOMIC_ACQUIRE);
++	if (seq & 1u) return;
++	if (__atomic_load_n(&watch.ticket, __ATOMIC_RELAXED) != ticket) {
++		if (!__atomic_compare_exchange_n(&watch.sequence, &seq, seq + 1u, false,
++		    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
++		__atomic_store_n(&watch.since, mach_absolute_time(), __ATOMIC_RELAXED);
++		__atomic_store_n(&watch.ticket, ticket, __ATOMIC_RELEASE);
++		__atomic_store_n(&watch.sequence, seq + 2u, __ATOMIC_RELEASE);
++		return;
++	}
++	const uint64_t since = __atomic_load_n(&watch.since, __ATOMIC_RELAXED);
++	const uint64_t now = mach_absolute_time();
++	if (now < since) return;
++	uint64_t ns;
++	absolutetime_to_nanoseconds(now - since, &ns);
++	if (ns < 3000ULL * NSEC_PER_MSEC) return;
++	__atomic_thread_fence(__ATOMIC_ACQUIRE);
++	if (seq != __atomic_load_n(&watch.sequence, __ATOMIC_RELAXED)) return;
++	if (!__atomic_load_n(&gGPUReported, __ATOMIC_ACQUIRE) &&
++	    __atomic_load_n(&watch.reportedSequence, __ATOMIC_RELAXED) != seq) {
++		IOLockLock(gGPULock);
++		if (seq == __atomic_load_n(&watch.sequence, __ATOMIC_ACQUIRE) &&
++		    __atomic_load_n(&watch.reportedSequence, __ATOMIC_RELAXED) != seq &&
++		    !redwood_gpu_done(ticket)) {
++			__atomic_store_n(&watch.reportedSequence, seq, __ATOMIC_RELAXED);
++			redwood_gpu_report("fence stalled >=3s");
++		}
++		IOLockUnlock(gGPULock);
++	}
++	delay_for_interval(200, NSEC_PER_USEC);
++}
++
+ static uint32_t asyncWaits, fenceZero, fenceZeroExpired, fenceTimed, fenceTimedExpired, cpuPrepExpired;
+ static uint64_t asyncWaiting;
+-static uint32_t v73TimedOut, v73PrepBusy;
++static uint32_t v73PrepBusy;
+ /* A retry of a wait which already exhausted its budget should park on the
+  * hardware interrupt immediately. This hint may race: no hint completes a fence. */
+ static uint32_t retryFence[2], retryParks;
+@@ -648,17 +716,15 @@
+ static uint64_t
+ microsecondsUntil(const struct msm_timespec * when, bool uptime = false)
+ {
++	if (!(when->seconds | when->nanoseconds)) return 0;
++	const __int128 deadline = (__int128)when->seconds * NSEC_PER_SEC + when->nanoseconds;
+ 	uint64_t now;
+-	const int64_t deadline = when->seconds * (int64_t)NSEC_PER_SEC + when->nanoseconds;
+-
+ 	absolutetime_to_nanoseconds(uptime ? mach_absolute_time() : mach_continuous_time(), &now);
+-	const int64_t left = deadline - (int64_t)now;
+-	if (left <= 0) {
+-		return 0;
+-	}
+-	const uint64_t us = ((uint64_t) left + NSEC_PER_USEC - 1u) / NSEC_PER_USEC;
++	const __int128 left = deadline - now;
++	if (left <= 0) return 0;
+ 	const uint64_t max_us = (uint64_t)GPU_PATIENCE_MS * 1000ULL;
+-	return us > max_us ? max_us : us;
++	if (left >= max_us * NSEC_PER_USEC) return max_us;
++	return ((uint64_t)left + NSEC_PER_USEC - 1u) / NSEC_PER_USEC;
+ }
+ 
+ /*
+@@ -2456,15 +2522,16 @@
+ 		}
+ 		uint64_t v73At;
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &v73At);
++		const DeadlineSnapshot expired = takeDeadlineSnapshot();
+ 		redwood_tl("v73 gpu us=%llu sub=%u bo=%u cmd=%u waits=%u wait_us=%llu flush_us=%llu timeout=%u prep=%u\n",
+ 		    v73At / 1000, gGPUStat.submissions, gGPUStat.maxBO, gGPUStat.maxCmd, gGPUStat.waits,
+-		    waiting / 1000, flushing / 1000, __atomic_exchange_n(&v73TimedOut, 0u, __ATOMIC_RELAXED),
++		    waiting / 1000, flushing / 1000, expired.total,
+ 		    __atomic_exchange_n(&v73PrepBusy, 0u, __ATOMIC_RELAXED));
+ 		uint64_t producerNS = 0;
+ 		absolutetime_to_nanoseconds(gGPURingSyncWaited, &producerNS);
+ 		redwood_tl("v75 polls us=%llu probe_expired=%u short_expired=%u retry_expired=%u recheck=%u reject=%u\n",
+-		    v73At / 1000, gGPUStat.over, __atomic_exchange_n(&shortExpired, 0u, __ATOMIC_RELAXED),
+-		    __atomic_exchange_n(&retryExpired, 0u, __ATOMIC_RELAXED),
++		    v73At / 1000, gGPUStat.over, expired.shortCount,
++		    expired.retries,
+ 		    __atomic_exchange_n(&displayRechecks, 0u, __ATOMIC_RELAXED),
+ 		    __atomic_exchange_n(&displayRejected, 0u, __ATOMIC_RELAXED));
+ 		redwood_tl("v75 spans us=%llu n=%u b0=%u b1=%u b2=%u b3=%u b4=%u b5=%u b6=%u make_us=%llu\n",
+@@ -2472,6 +2539,11 @@
+ 		redwood_tl("v75 sync us=%llu waits=%llu checks=%u slow=%u refused=%u stale=%u peak_us=%llu total_us=%llu retry_park=%u\n",
+ 		    v73At / 1000, gGPURingSyncWaits, ringRescans, ringSlow, ringTimeout, ringInvalid, ringPeak, producerNS / 1000,
+ 		    __atomic_exchange_n(&retryParks, 0u, __ATOMIC_RELAXED));
++		if (expired.total)
++			redwood_tl("v80 fence us=%llu first_short=%u first_long=%u retry_short=%u retry_long=%u\n",
++			    v73At / 1000, expired.shortCount - expired.shortRetries,
++			    expired.total - expired.retries - (expired.shortCount - expired.shortRetries),
++			    expired.shortRetries, expired.retries - expired.shortRetries);
+ 		if (ringReuses) redwood_tl("v77 surface reuse waits=%u\n", ringReuses);
+ 		ringReuses = 0;
+ 		gGPURingSyncWaits = gGPURingSyncWaited = ringPeak = 0;
+@@ -2565,8 +2637,18 @@
+ 	if (!redwood_gpu_ready() && selector != kRedwoodShow) {
+ 		return kIOReturnNotReady;                       /* given back: the run is ending */
+ 	}
+-	bzero(&r, sizeof(r));
+-	memcpy(&r, args->structureInput, size);
++	/* Both wait requests consume only their first 24 bytes. Keep the
++	 * entire caller payload for the success reply. No partial request
++	 * reads an uninitialized tail. */
++	if (selector == kMsmWaitFence && size == sizeof(r.waitFence)) {
++		memcpy(&r.waitFence, args->structureInput, sizeof(r.waitFence));
++	} else if ((selector == kMsmWaitFence || selector == kMsmGemCpuPrep) &&
++	    size == sizeof(r.cpuPrep)) {
++		memcpy(&r, args->structureInput, sizeof(r.cpuPrep));
++	} else {
++		bzero(&r, sizeof(r));
++		memcpy(&r, args->structureInput, size);
++	}
+ 
+ 	switch (selector) {
+ 	case kMsmGetParam:
+@@ -2659,11 +2741,7 @@
+ 			if (!gpuWaitLockFree(ticket, patience_us, retry)) {
+ 				if (patience_us && !retry)
+ 					__atomic_store_n(&retryFence[ticket & 1u], ticket, __ATOMIC_RELAXED);
+-				if (patience_us) {
+-					__atomic_fetch_add(&v73TimedOut, 1u, __ATOMIC_RELAXED);
+-					if (patience_us <= 500) __atomic_fetch_add(&shortExpired, 1u, __ATOMIC_RELAXED);
+-					if (retry) __atomic_fetch_add(&retryExpired, 1u, __ATOMIC_RELAXED);
+-				}
++				if (patience_us) countDeadlineMiss(patience_us, retry);
+ 				if (gGPUFenceCounters) {
+ 					if (patience_us == 0) {
+ 						__atomic_fetch_add(&fenceZeroExpired, 1u, __ATOMIC_RELAXED);
+@@ -2674,29 +2752,7 @@
+ 				ret = kIOReturnTimeout;
+ 				/* v43: cross-poll stall watchdog catches hangs even when userspace polls with
+ 				 * short or zero timeouts, and throttles spin loops to prevent thermal runaway. */
+-				static uint32_t gStallFence;
+-				static uint64_t gStallSince;
+-				static bool gStallLogged;
+-				uint64_t now_t = mach_absolute_time();
+-				if (r.waitFence.fence != gStallFence) {
+-					gStallFence = r.waitFence.fence;
+-					gStallSince = now_t;
+-					gStallLogged = false;
+-				} else if (gStallSince != 0) {
+-					uint64_t stall_ns = 0;
+-					absolutetime_to_nanoseconds(now_t - gStallSince, &stall_ns);
+-					if (stall_ns >= 3000ULL * NSEC_PER_MSEC) {
+-						if (!gStallLogged && !__atomic_load_n(&gGPUReported, __ATOMIC_ACQUIRE)) {
+-							IOLockLock(gGPULock);
+-							if (!gStallLogged && !redwood_gpu_done(r.waitFence.fence)) {
+-								gStallLogged = true;
+-								redwood_gpu_report("fence stalled >=3s");
+-							}
+-							IOLockUnlock(gGPULock);
+-						}
+-						delay_for_interval(200, NSEC_PER_USEC);
+-					}
+-				}
++				observeStall(ticket, dada_gpu_rings() ? ticket & 1u : 0u);
+ 				if (patience_us == 0) {
+ 					waitOver(&r.waitFence.timeout, r.waitFence.fence, gGPUFenceUptime);
+ 				}

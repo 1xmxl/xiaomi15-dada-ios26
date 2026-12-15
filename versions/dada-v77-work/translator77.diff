@@ -1,0 +1,60 @@
+--- a/gpu-rt/crates/metal2vulkan/src/cache/mod.rs
++++ b/gpu-rt/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2303;
++pub const SEMANTICS_VERSION: u32 = 2304;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+--- a/gpu-rt/crates/metal2vulkan/src/spirv/serialize/mod.rs
++++ b/gpu-rt/crates/metal2vulkan/src/spirv/serialize/mod.rs
+@@ -105,6 +105,33 @@
+     Ok(words)
+ }
+ 
++fn prefer_driver_unrolling(m: &TypedModule) -> bool {
++    // An AIR full-unroll hint on nested image filters can replicate the
++    // fetch/convert body thousands of times on A8xx. Leave the choice to
++    // the backend on heavily unrolled compute kernels. Preserve explicit
++    // disable, counted unrolling, sparse fetches and helpers.
++    if m.entry.model != ExecModel::GLCompute
++        || m.functions.len() != 1
++        || m.loops.len() < 8
++        || !m.loops.iter().all(|l| l.unrolling == Unrolling::Unroll)
++    {
++        return false;
++    }
++    let mut fetches = 0;
++    let mut stores = 0;
++    for block in &m.blocks {
++        for node in &block.insts {
++            match &node.inst {
++                Inst::ImageFetch { sparse: true, .. } => return false,
++                Inst::ImageFetch { sparse: false, .. } => fetches += 1,
++                Inst::ImageWrite { .. } => stores += 1,
++                _ => {}
++            }
++        }
++    }
++    fetches >= 2 && stores == 1
++}
++
+ /// Serialize a finalized module (consumes it; only the words are retained). Each kept routine
+ /// (`ModuleBuilder::kept_routine`) is declared `DontInline`, the standard SPIR-V statement that its
+ /// calls stay calls: a driver that honours it (NVIDIA's) compiles the routine once, and one that
+@@ -117,10 +144,11 @@
+     // Header; the bound is patched below.
+     w.words
+         .extend_from_slice(&[crate::spv::MAGIC_NUMBER, SPIRV_VERSION, 0, 0, 0]);
++    let driver_loops = prefer_driver_unrolling(&m);
+     let mut controls: Vec<(BlockId, Unrolling)> = m
+         .loops
+         .iter()
+-        .filter(|l| l.unrolling != Unrolling::Driver)
++        .filter(|l| !driver_loops && l.unrolling != Unrolling::Driver)
+         .map(|l| (l.header, l.unrolling))
+         .collect();
+     controls.sort_unstable_by_key(|&(header, _)| header);

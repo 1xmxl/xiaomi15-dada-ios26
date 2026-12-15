@@ -1,0 +1,60 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1517,16 +1517,35 @@
+ }();
+ static const bool gSkipSurfaceFlush=access("/private/var/ngpu/debug/no-surface-flush",F_OK)==0;
+ static uint64_t flushSurfaces(NSMutableSet *surfaces) {
+- if(!gSurfaceFlushEnabled || !surfaces.count || gSkipSurfaceFlush)return 0;
+- std::vector<std::pair<uintptr_t,size_t>> ranges;
+- ranges.reserve(surfaces.count);
+- for(NBTexture *texture in surfaces)if(texture.surface)
+-  ranges.emplace_back(reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(texture.surface)),IOSurfaceGetAllocSize(texture.surface));
+- std::sort(ranges.begin(),ranges.end());
+- const auto last=std::unique(ranges.begin(),ranges.end());
+- gSurfaceFlushDuplicates+=(uint64_t)(ranges.end()-last);
++ if(!gSurfaceFlushEnabled || gSkipSurfaceFlush)return 0;
++ const NSUInteger count=surfaces.count;
++ if(!count)return 0;
++ using Range=std::pair<uintptr_t,size_t>;
++ Range local[8];
++ std::vector<Range> spill;
++ if(count>8)spill.reserve(count);
++ size_t used=0;
++ for(NBTexture *texture in surfaces) {
++  IOSurfaceRef surf=texture.surface;
++  if(!surf)continue;
++  Range r{reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(surf)),IOSurfaceGetAllocSize(surf)};
++  if(used<8 && count<=8)local[used]=r;
++  else {
++   if(used==8 && count<=8)spill.assign(local,local+8);
++   spill.emplace_back(r);
++  }
++  ++used;
++ }
++ if(!used)return 0;
++ Range *first=spill.empty()?local:spill.data();
++ auto last=first+used;
++ if(used>1) {
++  std::sort(first,last);
++  last=std::unique(first,last);
++  gSurfaceFlushDuplicates+=(uint64_t)(first+used-last);
++ }
+  uint64_t flushed=0;
+- for(auto it=ranges.begin();it!=last;++it) {
++ for(auto it=first;it!=last;++it) {
+   const uint64_t began=nowUs();
+   sys_dcache_flush(reinterpret_cast<void *>(it->first),it->second);
+   gSurfaceFlushBytes+=it->second;gTimeSurfaceFlush.add(began);flushed+=it->second;
+@@ -4042,9 +4061,10 @@
+     NBBuffer *hb=nil;
+     if([res isKindOfClass:[NBBuffer class]])hb=(NBBuffer *)res;
+     else if([res isKindOfClass:[NBTexture class]])hb=((NBTexture *)res).buffer;
+-    if(hb && hb.handle) {
++    const auto hostHandle=hb.handle;
++    if(hostHandle) {
+      const void *aliasPtr=nullptr;uint64_t aliasLen=0;
+-     if(nmb_buffer_host_alias(hb.handle,&aliasPtr,&aliasLen))gHostTouch(aliasPtr,aliasLen);
++     if(nmb_buffer_host_alias(hostHandle,&aliasPtr,&aliasLen))gHostTouch(aliasPtr,aliasLen);
+     }
+    }
+   }

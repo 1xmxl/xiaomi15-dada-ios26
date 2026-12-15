@@ -1,0 +1,100 @@
+--- a/src/freedreno/vulkan/tu_knl_darwin_redwood.h
++++ b/src/freedreno/vulkan/tu_knl_darwin_redwood.h
+@@ -278,7 +278,7 @@
+ static kern_return_t
+ rw_call(uint32_t method, const void *in, size_t in_size, void *out, size_t out_size)
+ {
+-   uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++   uint64_t started = method == NativeAdrenoMethodWaitFence ? 0 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    kern_return_t kr = rw_call_inner(method, in, in_size, out, out_size);
+    if (method != NativeAdrenoMethodWaitFence)
+       rw_time(method, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started);
+@@ -483,43 +483,55 @@
+       struct drm_msm_gem_submit_bo bos[NativeAdrenoAbiMaxBuffers + ARRAY_SIZE(rw.hosts) + ARRAY_SIZE(rw.surfs)];
+       struct drm_msm_gem_submit_cmd cmds[NativeAdrenoAbiMaxBuffers];
+       unsigned nbos = 0;
+-      for (unsigned i = 0; i < s->buffer_count; i++) {
++      /* One coherent snapshot. Hold rw.lock only while reading the BO
++       * table and constructing descriptors. Drop it before any wait or IPC.
++       * The kernel accepts 1..8192. Unknown ranges fall back to a scan. */
++      uint64_t present[128];
++      pthread_mutex_lock(&rw.lock);
++      const bool mask = s->buffer_count + rw.host_count + rw.surf_count >= 12;
++      if (mask) memset(present, 0, sizeof(present));
++      auto already = [&](uint32_t handle) {
++         const uint32_t n = handle - 1u;
++         if (mask && n < 8192u) {
++            uint64_t &word = present[n >> 6];
++            uint64_t bit = 1ull << (n & 63u);
++            if (word & bit) return true;
++            word |= bit;
++            return false;
++         }
++         for (unsigned i = 0; i < nbos; ++i)
++            if (bos[i].handle == handle) return true;
++         return false;
++      };
++      for (unsigned i = 0; i < s->buffer_count; ++i) {
+          const NativeAdrenoAbiSubmitBuffer *b = &s->buffers[i];
+-         uint64_t base = rw_bo_iova(b->handle);
+-         if (!base || b->iova < base)
++         const uint32_t handle = (uint32_t)b->handle;
++         const struct rw_bo *slot = rw_bo_slot(handle, false);
++         const uint64_t base = slot && slot->handle ? slot->iova : 0;
++         if (!base || b->iova < base) {
++            pthread_mutex_unlock(&rw.lock);
+             return kIOReturnBadArgument;
+-         unsigned at = 0;
+-         while (at < nbos && bos[at].handle != (uint32_t)b->handle)
+-            at++;
++         }
++         unsigned at = nbos;
++         if (!mask || already(handle)) {
++            at = 0;
++            while (at < nbos && bos[at].handle != handle) ++at;
++         }
+          if (at == nbos)
+-            bos[nbos++] = (struct drm_msm_gem_submit_bo){.flags = MSM_SUBMIT_BO_READ, .handle = (uint32_t)b->handle, .presumed = base};
++            bos[nbos++] = (struct drm_msm_gem_submit_bo){.flags = MSM_SUBMIT_BO_READ, .handle = handle, .presumed = base};
+          cmds[i] = (struct drm_msm_gem_submit_cmd){.type = MSM_SUBMIT_CMD_BUF, .submit_idx = at,
+-                                                   .submit_offset = (uint32_t)(b->iova - base), .size = (uint32_t)b->bytes};
+-      }
+-      /* the caller's own pages (RW_HOST) in every submission: the kernel pushes them out of the cache for the GPU to read */
+-      pthread_mutex_lock(&rw.lock);
+-      for (unsigned h = 0; h < rw.host_count; h++) {
+-         unsigned at = 0;
+-         while (at < nbos && bos[at].handle != rw.hosts[h])
+-            at++;
+-         if (at == nbos) {
+-            struct rw_bo *hb = rw_bo_slot(rw.hosts[h], false);
+-            bos[nbos++] = (struct drm_msm_gem_submit_bo){.flags = MSM_SUBMIT_BO_READ, .handle = rw.hosts[h],
+-                                                         .presumed = hb ? hb->iova : 0};
+-         }
+-      }
+-      for (unsigned h = 0; h < rw.surf_count; h++) {
+-         unsigned at = 0;
+-         while (at < nbos && bos[at].handle != rw.surfs[h])
+-            at++;
+-         if (at == nbos) {
+-            struct rw_bo *sb = rw_bo_slot(rw.surfs[h], false);
+-            /* (0x8000, RedwoodGPU's GPU_SUBMIT_BO_TRACK: named for the "drawn" mark only, no cache push -- the plugin pushes
+-             * the surfaces a command uses itself, and a push of every surface of the process at every submission would cost) */
+-            bos[nbos++] = (struct drm_msm_gem_submit_bo){.flags = MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE | 0x8000, .handle = rw.surfs[h],
+-                                                         .presumed = sb ? sb->iova : 0};
+-         }
+-      }
++                        .submit_offset = (uint32_t)(b->iova - base), .size = (uint32_t)b->bytes};
++      }
++      auto append = [&](uint32_t handle, uint32_t flags) {
++         if (already(handle)) return;
++         const struct rw_bo *slot = rw_bo_slot(handle, false);
++         bos[nbos++] = (struct drm_msm_gem_submit_bo){.flags = flags, .handle = handle, .presumed = slot ? slot->iova : 0};
++      };
++      for (unsigned i = 0; i < rw.host_count; ++i)
++         append(rw.hosts[i], MSM_SUBMIT_BO_READ);
++      /* Retain every live display import and its original tracking bits. */
++      for (unsigned i = 0; i < rw.surf_count; ++i)
++         append(rw.surfs[i], MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE | 0x8000);
+       pthread_mutex_unlock(&rw.lock);
+       if (s->wait_fence) {
+          NativeAdrenoAbiWaitFence w = {.fence = s->wait_fence, .timeout_ns = s->wait_timeout_ns};

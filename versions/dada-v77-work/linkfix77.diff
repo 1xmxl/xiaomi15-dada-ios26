@@ -1,0 +1,135 @@
+--- a/gpu-rt/crates/metal2vulkan/src/cache/mod.rs
++++ b/gpu-rt/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2303;
++pub const SEMANTICS_VERSION: u32 = 2305;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+--- a/gpu-rt/crates/metal2vulkan-air/src/canon/link.rs
++++ b/gpu-rt/crates/metal2vulkan-air/src/canon/link.rs
+@@ -591,23 +591,13 @@
+         if stubs.of.contains_key(&stub) {
+             continue;
+         }
+-        let by_name = linked
+-            .iter()
+-            .flat_map(|l| l.functions.iter())
+-            .any(|f| f.resolves_references && *f.name == *symbol.0);
+-        let only_one = linked
+-            .iter()
+-            .flat_map(|l| l.functions.iter())
+-            .filter(|f| f.resolves_references)
+-            .count()
+-            == 1;
+         let wanted: &[u8] = &symbol.0;
+         let mut named = linked.iter().enumerate().flat_map(|(i, l)| {
+             l.functions
+                 .iter()
+                 .enumerate()
+                 .filter(move |(_, f)| {
+-                    f.resolves_references && (*f.name == *wanted || (!by_name && only_one))
++                    f.resolves_references && *f.name == *wanted
+                 })
+                 .map(move |(j, f)| ((i, j), l, f))
+         });
+--- a/gpu-rt/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/gpu-rt/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -2090,23 +2090,17 @@
+         Ok::<(), Error>(())
+     };
+     refs(abi, &mut queue, m)?;
+-    // NX789J/dada: fallback when RenderBox links a single resolving function whose name differs from the stub.
+-    {
+-        let resolving: Vec<&LinkedSource<'_>> = linked
+-            .iter()
+-            .filter(|s| s.key.list.resolves_references())
+-            .collect();
+-        let any_name_matched = queue.iter().any(|r| match r {
+-            Reach::Name(n) => resolving.iter().any(|s| s.key.link_name().as_bytes() == &**n),
+-            Reach::Table(_) => false,
+-        });
+-        let has_name_ref = queue.iter().any(|r| matches!(r, Reach::Name(_)));
+-        if resolving.len() == 1 && has_name_ref && !any_name_matched {
+-            let ln = resolving[0].key.link_name().as_bytes();
+-            m.charge(std::mem::size_of::<Reach>() + ln.len())?;
+-            queue.push_back(Reach::Name(ln.into()));
+-        }
+-    }
++    // Older RenderBox descriptors could lose specializedName on the way to
++    // the bridge. Restrict the compatibility alias to that fragment and its
++    // one private effect. Never infer a target for a compute or nested stub.
++    let effect_alias = matches!(linked, [s] if s.key.list == LinkedList::PrivateFunctions
++        && s.key.specialized_name.is_none() && s.key.name != "custom_fn")
++        && !tables
++        && matches!(abi.entries.as_slice(), [entry]
++            if matches!(entry.stage, AbiStage::Fragment { .. })
++            && entry.name == DiagName::new("custom_effect_fragment"))
++        && queue.len() == 1
++        && matches!(queue.front(), Some(Reach::Name(n)) if &**n == b"custom_fn");
+     while let Some(reach) = queue.pop_front() {
+         m.tick(1)?;
+         if let Reach::Name(name) = &reach {
+@@ -2119,10 +2113,11 @@
+         for (at, (s, handle)) in linked.iter().zip(&handles).enumerate() {
+             m.tick(1)?;
+             let key = &s.key;
++            let link_name = if effect_alias { "custom_fn" } else { key.link_name() };
+             let reached = match &reach {
+                 Reach::Table(table) => at == *table,
+                 Reach::Name(name) => {
+-                    key.list.resolves_references() && key.link_name().as_bytes() == &**name
++                    key.list.resolves_references() && link_name.as_bytes() == &**name
+                 }
+             };
+             if !reached {
+@@ -2165,7 +2160,6 @@
+                 // Refused for the module's code first.
+                 Err(_) => Ok(BTreeMap::new()),
+             };
+-            let link_name = key.link_name();
+             m.charge(std::mem::size_of::<LinkedName>() + link_name.len() + key.name.len())?;
+             l.functions.push(LinkedName {
+                 name: link_name.as_bytes().into(),
+--- a/gpu-rt/crates/metal2vulkan/src/tests/engine_specialized_name.rs
++++ b/gpu-rt/crates/metal2vulkan/src/tests/engine_specialized_name.rs
+@@ -344,3 +344,36 @@
+         }
+     }
+ }
++
++#[test]
++fn v77_private_effect_alias_is_confined_to_renderbox() {
++    use crate::air::abi::Stage as A;
++    use crate::pipeline::LinkedList;
++    let (caller, functions) = fixtures().expect("llvm-as is required for this regression test");
++    let mut abi = crate::air::decode(&caller, &mut meter()).unwrap().abi;
++    abi.entries.truncate(1);
++    abi.visible_function_refs.retain(|r| &*r.symbol.0 == b"custom_fn");
++    assert_eq!(abi.visible_function_stubs().count(), 1);
++    let fc = FunctionConstantValues::defaults();
++    let mut s = LinkedSource::new("base_fn", &functions, &fc);
++    s.key.list = LinkedList::PrivateFunctions;
++    let names = |abi: &crate::air::abi::AirAbi, s: &[LinkedSource<'_>]| {
++        crate::pipeline::compile::linked_modules(abi, s, &mut meter()).unwrap()
++            .into_iter().flat_map(|m| m.functions.into_iter().map(|f| f.name)).collect::<Vec<_>>()
++    };
++    assert!(names(&abi, std::slice::from_ref(&s)).is_empty());
++    abi.entries[0].name = DiagName::new("custom_effect_fragment");
++    assert!(names(&abi, std::slice::from_ref(&s)).is_empty());
++    abi.entries[0].stage = A::Fragment { early_fragment_tests: false };
++    assert_eq!(names(&abi, std::slice::from_ref(&s)), vec![Box::<[u8]>::from(&b"custom_fn"[..])]);
++    s.key.specialized_name = Some("unrelated");
++    assert!(names(&abi, std::slice::from_ref(&s)).is_empty());
++    s.key.specialized_name = None;
++    s.key.list = LinkedList::Functions;
++    assert!(names(&abi, std::slice::from_ref(&s)).is_empty());
++    s.key.list = LinkedList::PrivateFunctions;
++    abi.entries[0].name = DiagName::new("other");
++    assert!(names(&abi, std::slice::from_ref(&s)).is_empty());
++    s.key.specialized_name = Some("custom_fn");
++    assert_eq!(names(&abi, std::slice::from_ref(&s)).len(), 1);
++}

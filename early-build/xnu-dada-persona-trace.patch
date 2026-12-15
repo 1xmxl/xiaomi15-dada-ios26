@@ -1,0 +1,74 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -132,6 +132,9 @@
+ 
+ #include <libkern/OSAtomic.h>
+ #include <os/atomic_private.h>
++#if DEVELOPMENT || DEBUG
++#include <pexpert/pexpert.h>
++#endif
+ #include <pexpert/pexpert.h>
+ #include <IOKit/IOBSD.h>
+ 
+@@ -5207,6 +5210,38 @@
+ 	return error;
+ }
+ 
++#if DEVELOPMENT || DEBUG
++/* Collect pathname results for the temporary iOS 26 boot probe only. */
++static void
++dada_persona_path_trace(vfs_context_t ctx, enum uio_seg segment,
++    user_addr_t pathname, const char *operation, int error)
++{
++	static uint32_t emitted;
++	proc_t process = vfs_context_proc(ctx);
++	int enabled = 0;
++	char path[384];
++	size_t size;
++
++	if (process == PROC_NULL || pathname == USER_ADDR_NULL ||
++	    !UIO_SEG_IS_USER_SPACE(segment) ||
++	    strcmp(proc_best_name(process), "usermanagerd") != 0 ||
++	    !PE_parse_boot_argn("dadapersona_trace", &enabled, sizeof(enabled)) || !enabled ||
++	    os_atomic_load(&emitted, relaxed) >= 96 ||
++	    copyinstr(pathname, path, sizeof(path), &size) != 0) {
++		return;
++	}
++	if (path[0] == '/' && strncmp(path, "/private/var", 12) != 0 &&
++	    strncmp(path, "/var", 4) != 0 && strncmp(path, "/private/preboot", 16) != 0 &&
++	    strncmp(path, "/System/Volumes", 15) != 0) {
++		return;
++	}
++	if (os_atomic_inc_orig(&emitted, relaxed) < 96) {
++		printf("dada-persona: %s pid=%d errno=%d %s\n",
++		    operation, proc_getpid(process), error, path);
++	}
++}
++#endif
++
+ /*
+  * While most of the *at syscall handlers can call nameiat() which
+  * is a wrapper around namei, the use of namei and initialisation
+@@ -5226,7 +5261,11 @@
+ 		ndp->ni_flag &= ~NAMEI_ATFD;
+ 	}
+ 
+-	return open1(ctx, ndp, uflags, vap, fp_init, initarg, retval, authfd);
++	int error = open1(ctx, ndp, uflags, vap, fp_init, initarg, retval, authfd);
++#if DEVELOPMENT || DEBUG
++	dada_persona_path_trace(ctx, ndp->ni_segflg, ndp->ni_dirp, "open", error);
++#endif
++	return error;
+ }
+ 
+ /*
+@@ -7549,6 +7588,9 @@
+ 		}
+ 	}
+ out:
++#if DEVELOPMENT || DEBUG
++	dada_persona_path_trace(ctx, segflg, path, "stat", error);
++#endif
+ 	if (ndp) {
+ 		kfree_type(struct nameidata, ndp);
+ 	}

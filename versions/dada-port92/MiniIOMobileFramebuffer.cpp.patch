@@ -1,0 +1,95 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -265,6 +265,7 @@
+  * to 10 (the phone, 15 October; fb_threads=1 is how it was).
+  */
+ static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
++static TUNABLE(uint32_t, gScanOverlapInv, "fb_scan_overlap_inv", 1);
+ static TUNABLE(uint32_t, gParallelScanout, "fb_scanout_parallel", 0);
+ static TUNABLE(uint32_t, gScanoutChangedRows, "fb_scanout_changed_rows", 1);
+ /*
+@@ -1212,16 +1213,19 @@
+ 	int32_t px0 = job->px0, py0 = job->py0, px1 = job->px1, py1 = job->py1, cx0 = job->cx0, cx1 = job->cx1;
+ 	bool filter = job->filter;
+ 
+-	if (job->scanout != NULL) {
++	if (job->scanout != NULL || job->scanout_mode == 1u) {
+ 		const size_t offset = (size_t)y0 * stride;
+ 		const size_t length = (size_t)(y1 - y0) * stride;
+ 		const uint8_t *from = pixels + offset;
+ 
+-		/* Scanout slices start on cache lines. Flush this slice on its copying CPU. */
+-		for (uintptr_t line = (uintptr_t)from; line < (uintptr_t)from + length; line += 64) {
+-			__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
+-		}
+-		__asm__ volatile ("dsb sy" ::: "memory");
++		if (job->scanout_mode != 2u) {
++			/* Scanout slices start on cache lines. Flush this slice on its copying CPU. */
++			for (uintptr_t line = (uintptr_t)from; line < (uintptr_t)from + length; line += 64) {
++				__asm__ volatile ("dc civac, %0" : : "r" (line) : "memory");
++			}
++			__asm__ volatile ("dsb sy" ::: "memory");
++		}
++		if (job->scanout_mode == 1u) return;
+ 		if (ScanoutRowHistory *history = job->scanoutHistory) {
+ 			uint32_t copied = 0;
+ 			int32_t first = y0;
+@@ -1230,7 +1234,7 @@
+ 				const ScanoutRowFingerprint next = scanoutRowFingerprint(pixels + at, stride);
+ 				const ScanoutRowFingerprint previous = history->rows[row];
+ 				history->rows[row] = next;
+-				if (!job->scanoutRowsKnown || previous.low != next.low || previous.high != next.high) {
++				if ((row >= fIsland.y0 && row < fIsland.y0 + fIsland.h) || !job->scanoutRowsKnown || previous.low != next.low || previous.high != next.high) {
+ 					continue;
+ 				}
+ 				const uint32_t dirty = (uint32_t)(row - first);
+@@ -2085,6 +2089,7 @@
+ 				fScanDeferred = prev;
+ 			}
+ 		}
++		for (auto &slot : gScanoutRows) slot.height = 0;
+ 		fScanZcShown++;
+ 		if (++fScanShown % 600 == 1) {
+ 			uint64_t latchNanos = 0, pipeWaitNanos = 0;
+@@ -2098,6 +2103,19 @@
+ 			    s->sid, s->info.bytesPerRow);
+ 		}
+ 		return true;
++	}
++	bool preInvalidated = false;
++	if (s->kpixels == NULL || s->info.bytesPerRow < fWidth * 4u ||
++	    (uint64_t)s->info.offset + (uint64_t)s->info.bytesPerRow * s->info.height > s->info.allocSize) return 0;
++	if (gScanOverlapInv && gParallelScanout && fThreads > 1 &&
++	    !(s->info.bytesPerRow & 63) && !((uintptr_t)s->pixels() & 63) && hakios_dada_scanout_pending()) {
++		RowJob inv = {};
++		inv.scanout_mode = 1u;
++		inv.pixels = s->pixels();
++		inv.stride = s->info.bytesPerRow;
++		inv.py1 = (int32_t)s->info.height;
++		runRows(inv);
++		preInvalidated = true;
+ 	}
+ 	if (!drainScanRetire()) return -1;
+ 	if ((buffer = hakios_dada_scanout_buffer(bytes)) == NULL) return hakios_dada_scanout_pending() ? -1 : 0;
+@@ -2131,6 +2149,7 @@
+ 	    ((uintptr_t)s->pixels() & 63) == 0) {
+ 		RowJob job = {};
+ 		job.scanout = buffer;
++		job.scanout_mode = preInvalidated ? 2u : 0u;
+ 		job.scanoutHistory = history;
+ 		job.scanoutCopiedRows = &copiedRows;
+ 		job.scanoutRowsKnown = history && history->buffer == buffer &&
+@@ -2174,6 +2193,13 @@
+ 	if (!fGraphics) {
+ 		PE_initialize_console(NULL, kPEGraphicsMode);
+ 		fGraphics = true;
++	}
++	if (fIsland.h > 0) {
++		for (int32_t y = fIsland.y0; y < fIsland.y0 + fIsland.h; ++y) {
++			fb_island_row_zc(&fIsland, y, (uint32_t *)(void *)(buffer + (size_t)y * s->info.bytesPerRow),
++			    s->info.pixelFormat == 0x6c313072u);
++		}
++		__asm__ volatile ("dsb sy" ::: "memory");
+ 	}
+ 	if (!hakios_dada_scanout_show(s->info.bytesPerRow, s->info.width, s->info.height)) {
+ 		return -1;

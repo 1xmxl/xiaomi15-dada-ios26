@@ -1,0 +1,216 @@
+--- old/hakios_dada_cpu.c
++++ new/hakios_dada_cpu.c
+@@ -4657,6 +4657,133 @@
+ 	return MIN(want, gpu_cap);
+ }
+ 
++/* Single writer, governor only. No calls into performance controls. */
++struct d94_bin {
++	uint32_t ms[17], high, pin, batt, soft, slack, errors, ramps, reached, delay;
++	int32_t peak;
++};
++static struct d94_bin d94_bins[2];
++static uint32_t d94_span, d94_seq, d94_low, d94_mid, d94_top, d94_multi, d94_early;
++static uint32_t d94_compute;
++static uint32_t d94_turbo[7], d94_first[2];
++static uint32_t d94_ramp[2], d94_flags[2];
++#ifdef D94_SCHED
++extern void d94_dispatch_read(uint64_t *values, uint32_t mask);
++static void
++d94_scheduler(uint32_t seq, uint32_t mask, bool report)
++{
++	static uint64_t prev[2][4];
++	for (unsigned g = 0; g < 2; g++) {
++		uint64_t v[4] = { 0 }, ns, bg;
++		d94_dispatch_read(v, g ? mask : ~mask);
++		for (unsigned i = 0; i < 4; i++) {
++			uint64_t old = prev[g][i];
++			prev[g][i] = v[i];
++			v[i] -= old;
++		}
++		if (report) {
++			absolutetime_to_nanoseconds(v[2], &ns);
++			absolutetime_to_nanoseconds(v[3], &bg);
++			say("D94S %u %u %llu %llu %llu %llu .\n", seq, g,
++			    (unsigned long long)v[0], (unsigned long long)v[1],
++			    (unsigned long long)(ns / 1000), (unsigned long long)(bg / 1000));
++		}
++	}
++}
++#endif
++static void
++d94_reset(void)
++{
++	memset(d94_turbo, 0, sizeof(d94_turbo));
++	d94_first[0] = d94_first[1] = 0;
++	memset(d94_bins, 0, sizeof(d94_bins));
++	d94_bins[0].peak = d94_bins[1].peak = -2000;
++	d94_compute = 0;
++	d94_span = d94_low = d94_mid = d94_top = d94_multi = d94_early = 0;
++}
++static __attribute__((noinline)) void
++d94_sample(uint32_t ms, uint32_t uptime, const uint32_t *levels,
++    const uint32_t *caps, const uint32_t *effective, const uint32_t *busy,
++    const uint32_t *sum, const int32_t *temps, int32_t battery, uint32_t ib,
++    uint32_t pairs, uint32_t failed, uint32_t mask, uint32_t split, uint32_t prime,
++    uint32_t blvl, int32_t soc, int fan, bool burst, int profile)
++{
++	d94_span += ms;
++	if (burst) d94_compute += ms;
++	/* Explain profile 2, default overrides, SM8750 L15. Conditions may overlap. */
++	if (busy[1] >= 750u) {
++		bool cooled = fan >= 40;
++		int32_t t = (temps[1] > -2000 && temps[1] < 1500) ? temps[1] : soc;
++		if (sum[1] > 1250u || sum[0] > 1500u) d94_turbo[0] += ms;
++		if (caps[1] < dom[1].top_sustained) d94_turbo[1] += ms;
++		if (t >= (cooled ? DADA_PRIME_TURBO_L15_FAN_DC_W52 : DADA_PRIME_TURBO_L15_PAS_DC_W52)
++		    && t < 1500) d94_turbo[2] += ms;
++		if (blvl || (battery >= (cooled ? DADA_PRIME_TURBO_BATT_FAN_W52 : DADA_PRIME_TURBO_BATT_PAS_W52)
++		    && battery < 1500)) d94_turbo[3] += ms;
++		if (effective[1] >= 15u) d94_turbo[4] += ms;
++		if (levels[1] >= 15u) d94_turbo[5] += ms;
++		if (t <= -2000 || t >= 1500 || battery <= -2000 || battery >= 1500) d94_turbo[6] += ms;
++	}
++	if (sum[0] + sum[1] >= 4000u) d94_multi += ms;
++	if (busy[0] >= 750u || busy[1] >= 750u) {
++		if (ib >= 0x3fffu) d94_top += ms;
++		else if (ib >= 0x2000u) d94_mid += ms;
++		else d94_low += ms;
++	}
++	for (unsigned d = 0; d < 2; d++) {
++		struct d94_bin *b = &d94_bins[d];
++		uint32_t lvl = levels[d], top = dom[d].top_sustained;
++		if (caps[d] < top && !d94_first[d]) d94_first[d] = d94_span;
++		b->ms[lvl < 16u ? lvl : 16u] += ms;
++		if (temps[d] > b->peak && temps[d] < 1500) b->peak = temps[d];
++		if (busy[d] < 750u) { d94_ramp[d] = 0; continue; }
++		b->high += ms;
++		if (caps[d] < top && effective[d] == caps[d] && lvl == caps[d]) b->pin += ms;
++		if (d94_flags[d] & 1u) b->batt += ms;
++		if (d94_flags[d] & 2u) b->soft += ms;
++		if (lvl < effective[d]) b->slack += ms;
++		if (d94_ramp[d] == 0) { b->ramps++; d94_ramp[d] = 1; }
++		if (d94_ramp[d] != UINT32_MAX) {
++			if (lvl >= top) {
++				b->delay += d94_ramp[d] - 1u;
++				b->reached++;
++				d94_ramp[d] = UINT32_MAX;
++			} else if (d94_ramp[d] < 60001u) d94_ramp[d] += ms;
++			else d94_ramp[d] = UINT32_MAX;
++		}
++	}
++	if (d94_span < 10000u) return;
++	uint32_t seq = ++d94_seq;
++	/* d94_sched_hook reads existing counters once per output window. */
++	extern int hakios_prime_bias_get(void) __attribute__((weak));
++	extern void hakios_prime_sched_stats(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
++	extern void hakios_prime_sched_stats_w46(uint64_t *,uint32_t *) __attribute__((weak));
++	uint64_t to_p = 0, to_e = 0, hints = 0, moves = 0;
++	if (hakios_prime_sched_stats) hakios_prime_sched_stats(&to_p, &to_e, &hints);
++	if (hakios_prime_sched_stats_w46) hakios_prime_sched_stats_w46(&moves, NULL);
++	int bias = hakios_prime_bias_get ? hakios_prime_bias_get() : -1;
++	say("D94B %u %d %d %u %llu %llu %llu %llu .\n",seq,profile,bias,d94_compute,
++	    (unsigned long long)to_p,(unsigned long long)to_e,(unsigned long long)hints,(unsigned long long)moves);
++	say("D94T %u %u %u %u %u %u %u %u %u %u .\n", seq, d94_first[0], d94_first[1],
++	    d94_turbo[0],d94_turbo[1],d94_turbo[2],d94_turbo[3],d94_turbo[4],d94_turbo[5],d94_turbo[6]);
++	say("D94W %u %u %u %x %u %d %u %u %u %u %u %u %u %x .\n", seq, uptime,
++	    d94_span, mask, split, battery, d94_multi, d94_low, d94_mid, d94_top,
++	    pairs, failed, d94_early, prime);
++	for (unsigned d = 0; d < 2; d++) {
++		struct d94_bin *b = &d94_bins[d];
++		uint32_t *a = b->ms;
++		say("D94H %u %u %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x .\n",
++		    seq,d,a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],a[11],a[12],a[13],a[14],a[15],a[16]);
++		say("D94C %u %u %d %u %u %u %u %u %u %u %u %u %u .\n",seq,d,b->peak,
++		    b->high,b->pin,b->batt,b->soft,b->slack,b->errors,b->ramps,b->reached,b->delay,dom[d].top_sustained);
++	}
++#ifdef D94_SCHED
++	d94_scheduler(seq, prime, true);
++#endif
++	d94_reset();
++}
++
++
+ static void
+ governor_thread(void *arg __unused, wait_result_t w __unused)
+ {
+@@ -4795,6 +4922,14 @@
+ 	}
+ 	if (domains > 1u && dom[1].levels > 0u) {
+ 		g_stat_prime_max_opp_khz = dom[1].khz[dom[1].levels - 1u];
++	}
++	uint32_t diag = 0, prime_mask94 = 0;
++	PE_parse_boot_argn("dada_diag", &diag, sizeof(diag));
++	bool active94 = false;
++	if (domains != 2u || cpus > 8u) diag = 0;
++	if (diag) {
++		for (uint32_t c = 0; c < cpus; c++)
++			if (cluster[c] == 1) prime_mask94 |= 1u << c;
+ 	}
+ 	g_gov_running = true;
+ 	g_stat_ddr_ib = cur_ddr_ib;
+@@ -5186,6 +5321,25 @@
+ 				hakios_psci_set_interactive(interactive, panel_dark);
+ 			}
+ 		}
++		uint32_t entry94[2] = { 0 }, ib94 = cur_ddr_ib;
++		if (diag) {
++			if (panel_dark || window_ms > 500u) {
++				active94 = false;
++			} else {
++				if (!active94) {
++					d94_reset();
++					d94_ramp[0] = d94_ramp[1] = 0;
++#ifdef D94_SCHED
++					d94_scheduler(0, prime_mask94, false);
++#endif
++					active94 = true;
++				}
++				if (short_sample) d94_early++;
++				entry94[0] = level[0];
++				entry94[1] = level[1];
++				d94_flags[0] = d94_flags[1] = 0;
++			}
++		}
+ 		uint32_t eff_cap[4] = { 0 };
+ 		for (uint32_t d = 0; d < domains; d++) {
+ 			uint32_t b_khz = (d == 1u) ? bcaps.prime_max_khz : bcaps.perf_max_khz;
+@@ -5202,6 +5356,7 @@
+ 				uint32_t b_lvl = dada_cpu_level_for_max_khz(dom[d].khz, dom[d].levels,
+ 				    dom[d].top_sustained, b_khz);
+ 				if (b_lvl < eff_cap[d]) {
++					if (active94 && d < 2u) d94_flags[d] |= 1u;
+ 					eff_cap[d] = b_lvl;
+ 				}
+ 			}
+@@ -5274,6 +5429,7 @@
+ 				    panel_dark, soft_touch, gov_uptime_s, temp, dom_temp[d], fan_duty_now,
+ 				    want, knee_lvl, eff_cap[d], dom[d].khz);
+ 				if (capped < want) {
++					if (active94 && d < 2u) d94_flags[d] |= 2u;
+ 					want = capped;
+ 					__atomic_add_fetch(&g_stat_boot_therm_caps, 1ull, __ATOMIC_RELAXED);
+ 				}
+@@ -5302,6 +5458,7 @@
+ 					}
+ 				}
+ 			}
++			if (active94 && d < 2u && want != level[d]) d94_bins[d].errors++;
+ 			if (boost_khz != 0 && level[d] < MIN(s1_bwant, eff_cap[d])) {
+ 				cpu_below_boost = true;
+ 			}
+@@ -5557,7 +5714,13 @@
+ 		g_stat_gpu_busy = gpu_busy / 10u;
+ 		g_stat_gpu_ema_busy = gpu_ema / 10u;
+ 		g_stat_ddr_ib = cur_ddr_ib;
+-		if (!short_sample && !panel_dark) {
++		if (diag) {
++			if (active94 && !short_sample)
++				d94_sample(window_ms, gov_uptime_s, entry94, cap, eff_cap, busy,
++				    busy_sum, dom_temp, batt_dc, ib94, ddr_pairs, ddr_failed,
++				    cpu_online_mask, therm_split, prime_mask94,
++				    g_batt_therm_en ? batt_therm_lvl : 0u, temp, fan_duty_now, compute_burst, g_cpu_profile);
++		} else if (!short_sample && !panel_dark) {
+ 			sample_ms += window_ms;
+ 			if (sample_ms >= 2000u) {
+ 				sample_ms = 0;

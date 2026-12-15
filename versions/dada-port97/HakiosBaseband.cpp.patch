@@ -1,0 +1,72 @@
+--- a/HakiosBaseband.cpp
++++ b/HakiosBaseband.cpp
+@@ -2905,15 +2905,10 @@
+ 	if (node != nullptr && props != nullptr) {
+ 		bb_dt_set_str(props, "name", "baseband");
+ 		bb_dt_set_str(props, "device_type", "baseband");
+-		bb_dt_set_str(props, "compatible", "baseband,mav25");
+-		bb_dt_set_str(props, "baseband-chipset", "Mav25");
+-		bb_dt_set_str(props, "model", "Mav25");
+-		bb_dt_set_str(props, "transport-type", "pcie");
+-		bb_dt_set_u32(props, "chip-id", HAKIOS_BB_MAV25_CHIP_ID);
+-		bb_dt_set_u32(props, "chip-rev", HAKIOS_BB_MAV25_CHIP_REV);
++		bb_dt_set_str(props, "compatible", "baseband,n41");
+ 		bb_dt_set_u32(props, "class", 3U);
+ 		bb_dt_set_u32(props, "imeisv", 10U);
+-		if (props->getCount() == 10U && node->init(props)) {
++		if (props->getCount() == 5U && node->init(props)) {
+ 			node->setName("baseband");
+ 			node->attachToParent(root, gIODTPlane);
+ 		}
+@@ -2929,7 +2924,7 @@
+ 
+ template <class Service>
+ static Service *
+-bb_publish_svc(IOService *provider, uint32_t ch_idx = ~0U)
++bb_publish_svc(IOService *provider, uint32_t ch_idx = ~0U, const char *client = nullptr)
+ {
+ 	Service *svc = OSTypeAlloc(Service);
+ 	bool ok = (svc != nullptr && svc->init());
+@@ -2937,6 +2932,8 @@
+ 		AppleBasebandPCIInterface *iface = OSDynamicCast(AppleBasebandPCIInterface, svc);
+ 		ok = (iface != nullptr && iface->setupChannel(ch_idx));
+ 	}
++	/* As on K90, publish the actual user-client class before service matching. */
++	if (ok && client) ok = svc->setProperty(kIOUserClientClassKey, client);
+ 	ok = ok && svc->attach(provider);
+ 	if (ok && !svc->start(provider)) {
+ 		svc->detach(provider);
+@@ -3217,7 +3214,7 @@
+ 
+ 	/* Publish AppleBaseband, AppleBasebandPCI, Control, 18 Interfaces, PDP Manager, IPAppender */
+ 	uint32_t made = 0U;
+-	rt->svc_bb = bb_publish_svc<AppleBaseband>(res);
++	rt->svc_bb = bb_publish_svc<AppleBaseband>(res, ~0U, "AppleBasebandUserClient");
+ 	if (rt->svc_bb != nullptr) {
+ 		made++;
+ 	}
+@@ -3226,13 +3223,13 @@
+ 	if (rt->svc_pci != nullptr) {
+ 		made++;
+ 	}
+-	rt->svc_ctrl = bb_publish_svc<AppleBasebandPCIControl>(pci_parent);
++	rt->svc_ctrl = bb_publish_svc<AppleBasebandPCIControl>(pci_parent, ~0U, "AppleBasebandPCIControlUserClient");
+ 	if (rt->svc_ctrl != nullptr) {
+ 		rt->svc_ctrl->setBootstageProperty(rt->bootstage, rt->modem_ready);
+ 		made++;
+ 	}
+ 	for (uint32_t c = 0U; c < (uint32_t)HAKIOS_BB_CH_COUNT; c++) {
+-		rt->svc_ifaces[c] = bb_publish_svc<AppleBasebandPCIInterface>(pci_parent, c);
++		rt->svc_ifaces[c] = bb_publish_svc<AppleBasebandPCIInterface>(pci_parent, c, "AppleBasebandPCIUserClient");
+ 		if (rt->svc_ifaces[c] != nullptr) {
+ 			made++;
+ 		}
+@@ -3241,7 +3238,7 @@
+ 	if (rt->svc_pdp_mgr != nullptr) {
+ 		made++;
+ 	}
+-	rt->svc_appender = bb_publish_svc<AppleIPAppender>(res);
++	rt->svc_appender = bb_publish_svc<AppleIPAppender>(res, ~0U, "AppleIPAppenderUserClient");
+ 	if (rt->svc_appender != nullptr) {
+ 		made++;
+ 	}

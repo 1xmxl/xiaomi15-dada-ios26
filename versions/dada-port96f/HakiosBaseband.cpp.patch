@@ -1,0 +1,96 @@
+--- a/HakiosBaseband.cpp
++++ b/HakiosBaseband.cpp
+@@ -26,6 +26,7 @@
+ 
+ #ifndef HAKIOS_BB_HOST_LOGIC_ONLY
+ extern "C" {
++extern void loader_log_line(const char *);
+ #include <pexpert/pexpert.h>
+ #include <sys/errno.h>
+ #if __has_include(<sys/hakios_bb_bridge.h>)
+@@ -2883,18 +2884,18 @@
+  * Publish clean V53AP/Mav25 /baseband node under IODeviceTree root (before PID 1).
+  * Contains zero real hardware IDs (no IMEI / ICCID / IMSI / factory serial).
+  */
+-static void
++static bool
+ bb_publish_dt_node(void)
+ {
+ 	IORegistryEntry *existing = IORegistryEntry::fromPath("/baseband", gIODTPlane);
+ 	if (existing != nullptr) {
+ 		existing->release();
+-		return;
++		return true;
+ 	}
+ 	IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
+ 	if (root == nullptr) {
+ 		IOLog("HakiosBaseband: / not found in IODeviceTree\n");
+-		return;
++		return false;
+ 	}
+ 	IOService *node = OSTypeAlloc(IOService);
+ 	OSDictionary *props = OSDictionary::withCapacity(12);
+@@ -2909,7 +2910,7 @@
+ 		bb_dt_set_u32(props, "chip-rev", HAKIOS_BB_MAV25_CHIP_REV);
+ 		bb_dt_set_u32(props, "class", 3U);
+ 		bb_dt_set_u32(props, "imeisv", 10U);
+-		if (node->init(props)) {
++		if (props->getCount() == 10U && node->init(props)) {
+ 			node->setName("baseband");
+ 			node->attachToParent(root, gIODTPlane);
+ 		}
+@@ -2917,6 +2918,10 @@
+ 	OSSafeReleaseNULL(props);
+ 	OSSafeReleaseNULL(node);
+ 	root->release();
++	IORegistryEntry *published = IORegistryEntry::fromPath("/baseband", gIODTPlane);
++	if (published == nullptr) return false;
++	published->release();
++	return true;
+ }
+ 
+ template <class Service>
+@@ -3151,8 +3156,8 @@
+ 	if (!hakios_bb_bridge_enabled()) {
+ 		return false;
+ 	}
+-	if (g_bb != nullptr && g_bb->published) {
+-		return true;
++	if (g_bb != nullptr) {
++		return g_bb->published;
+ 	}
+ 	IOService *res = IOService::getResourceService();
+ 	if (res == nullptr) {
+@@ -3207,10 +3212,7 @@
+ 
+ 	g_bb = rt;
+ 
+-	/* 1. Publish /baseband DT node before PID 1 */
+-	bb_publish_dt_node();
+-
+-	/* 2. Publish AppleBaseband, AppleBasebandPCI, Control, 18 Interfaces, PDP Manager, IPAppender */
++	/* Publish AppleBaseband, AppleBasebandPCI, Control, 18 Interfaces, PDP Manager, IPAppender */
+ 	uint32_t made = 0U;
+ 	rt->svc_bb = bb_publish_svc<AppleBaseband>(res);
+ 	if (rt->svc_bb != nullptr) {
+@@ -3241,12 +3243,18 @@
+ 		made++;
+ 	}
+ 
+-	rt->published = true;
++	/* Only advertise a cellular device to launchd after all channels exist.
++	 * The reset state is held separately until real QMI readiness. */
++	rt->published = made == 5U + (uint32_t)HAKIOS_BB_CH_COUNT && bb_publish_dt_node();
++	char progress[96];
++	snprintf(progress,sizeof(progress),"D96f bridge services=%u/%u published=%u\n",
++	    made,5U+(uint32_t)HAKIOS_BB_CH_COUNT,(unsigned)rt->published);
++	loader_log_line(progress);
+ 	IOLog("HakiosBaseband: published %u/%u services (fake_boot=%u bootstage=%d in_reset=%u mpss_probe=%u ipa_ep=%u/%u a1_pt=%u asubs=%u)\n",
+ 	    made, 5U + (uint32_t)HAKIOS_BB_CH_COUNT, rt->fake_boot ? 1U : 0U,
+ 	    rt->bootstage, (unsigned)rt->ctrl.in_reset, (unsigned)mpss_probe, ep_type, ep_iface,
+ 	    (nas_a1_pt != 0U) ? 1U : 0U, (unsigned)active_subs);
+-	return true;
++	return rt->published;
+ }
+ 
+ extern "C" void

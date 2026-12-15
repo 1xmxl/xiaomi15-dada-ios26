@@ -1,0 +1,28 @@
+{
+  "parent": "92818812dcc87a83e32040700b7494e12b9061855b13cf2d50fa08934d0d6409",
+  "kernel": "306526989bc3586f011a2305b1cb03e8f362b71cd55cae856ab49d171b880843",
+  "ramdisk": "6a7bcea1309762b03722382dd6d251235c4c17044d2f3b0f55cabb930d56febe",
+  "nodes": 847,
+  "jobs": {
+    "com.apple.CommCenter-noncellular.plist": "6986662e6a88b6b3227719a72e67446cb9650c4ceae9c676f232494fedd1fa4a",
+    "com.apple.CommCenter.plist": "0c2a8511747f75c5e77eebc6d2a0a054e4b4ab7dfaddbff1cb87890e1ae39f27",
+    "com.apple.CommCenterMobileHelper.plist": "1764a6a66a588ec8daffbdaa0f9b429ce649ed62f324e02c52754044e215d88b",
+    "com.apple.CommCenterRootHelper.plist": "2b63d51756d070ab3d3ea88988a942f611235c1f21c6cb628b4405bc6e6a9c96"
+  },
+  "payloads": {
+    "a": {
+      "file": "dada96f-bounded-a.bin",
+      "sha256": "f1a2e70e74a14b27a66d686ca07f5cf816e54249aa6171f06b5eec90388c98b3",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797260270 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=5 bb=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_cc=1 dada_slot=1"
+    },
+    "b": {
+      "file": "dada96f-bounded-b.bin",
+      "sha256": "d595039bcdace200777fdadfb46fda01a87a21cd55b53d9665480db9b19a2152",
+      "cmd": "cpus=8 hv_wdt_pet=1 rd=md0 ufs=2 ufs_native=1 ufs_write=1 var_store=1 dada_system=darwin fbwidth=1206 fbheight=0 dadatouch=1 touch_poll_us=2000 touch_spi_hz=12000000 dadabuttons=1 dadagpu=6 dadagpu_keep=1 dadagpu_bin=0xe8 metal=1 caenv=CA_DISABLE_INLINE_SDFS=1 fb_hz=120 dadascan=1 dadascan_zc=1 fb_scanout_parallel=1 fb_threads=4 dada_rpmh=1 dadacpu=3 adsp=1 dadaadsp=1 dadagauge=1 dadaamp=1 dadaaudio=2 dadamic=3 dadawifi=4 dadawifi_swctrl=1 dadawifi_antshare=1 dadawifi_credits=1 exec_deny=PerfPowerServices,nearbyd,spaceattributiond,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd bootcpu=2 dadahaptic=1 var_fs=hfs fb_dcs=4 dada=1 dadacpu_profile=2 m2v-dyn-fb=1 tu-autotune=0 epoch=1797260272 vm_compression_limit=262144 psci_idle=2 pandora_tu_debug=nocb dadagpu_mhz=1100 dadascan_zc_slots=3 dadascan_zc_pipe=1 core0_idle=2 mpss_probe=5 bb=1 bb_efs=1 bb_ipa=1 mpss_ssr_max=0 mpss_keep=0 dada_cc=1 dada_slot=2"
+    }
+  },
+  "device_tested": false,
+  "radio_enabled": true,
+  "bounded": true,
+  "complete": false
+}

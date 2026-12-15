@@ -1,0 +1,103 @@
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -730,6 +730,22 @@
+ 	return scmi(SCMI_PERF, 7, in, 2, out, 4, &n) == 0 && n >= 1 && out[0] == 0;
+ }
+ 
++/*
++ * Two consecutive nearly saturated governor windows indicate demand that is
++ * unlikely to finish before the next frequency update. Honor the current cap
++ * and require continuous evidence before reducing the clock again.
++ */
++static bool
++cpu_sustained_busy(uint32_t busy, uint8_t *windows)
++{
++	if (busy < 900) {
++		*windows = 0;
++	} else if (*windows < 2) {
++		(*windows)++;
++	}
++	return *windows == 2;
++}
++
+ static void
+ governor_thread(void *arg __unused, wait_result_t w __unused)
+ {
+@@ -738,12 +754,20 @@
+ 	uint32_t gpu_mhz[16] = { 0 }, gpu_speeds = hakios_dada_gpu_speeds(gpu_mhz, 16), gpu = 9, gpu_cap = GPU_HIGH;
+ 	uint32_t gpu_down = 0, ticks = 0, busy_shown[4] = { 0 }, gpu_busy_shown = 0, cpu_busy_sum[MAX_CPUS] = { 0 };
+ 	int cluster[MAX_CPUS];
++	uint8_t busy_windows[4] = { 0 };
++	uint32_t fast_raises[4] = { 0 };
+ 	int32_t temp = INT32_MIN, gpu_temp = INT32_MIN;
+ 	uint32_t gpu_high = GPU_HIGH;
+-	uint32_t cpu_dynamic = 1, gpu_dynamic = 1;
++	uint32_t cpu_dynamic = 1, gpu_dynamic = 1, fast_ramp = 0;
++	unsigned trace_left = 48;
+ 
+ 	PE_parse_boot_argn("dadacpu_dynamic", &cpu_dynamic, sizeof(cpu_dynamic));
+ 	PE_parse_boot_argn("dadagpu_dynamic", &gpu_dynamic, sizeof(gpu_dynamic));
++	PE_parse_boot_argn("dadacpu_fast_ramp", &fast_ramp, sizeof(fast_ramp));
++	fast_ramp = fast_ramp != 0 && cpu_dynamic != 0;
++	for (unsigned c = 0; c < MAX_CPUS; c++) {
++		cluster[c] = -1;
++	}
+ 	nanoseconds_to_absolutetime((uint64_t)WINDOW_MS * NSEC_PER_MSEC, &window);
+ 	PE_parse_boot_argn("dadatherm", &therm_split, sizeof(therm_split));
+ 	PE_parse_boot_argn("dadaboost", &touch_boost_ms, sizeof(touch_boost_ms));
+@@ -780,7 +804,8 @@
+ 		level[d] = dom[d].top_sustained;
+ 		cap[d] = dom[d].top_sustained;
+ 	}
+-	say("governor policy: CPU dynamic %u, GPU dynamic %u\n", cpu_dynamic != 0, gpu_dynamic != 0);
++	say("governor policy: CPU dynamic %u, GPU dynamic %u, CPU fast ramp %u\n", cpu_dynamic != 0,
++	    gpu_dynamic != 0, fast_ramp);
+ 	at_was = mach_absolute_time();
+ 	gpu_was = hakios_dada_gpu_busy_us();
+ 	say("the governor: heat caps over %d, back under %d, halved over %d (tenths of a degree)\n", hot, cool, too_hot);
+@@ -864,11 +889,16 @@
+ 			while (want < dom[d].top_sustained && dom[d].khz[want] < want_khz) {
+ 				want++;
+ 			}
+-			if (!cpu_dynamic || boosted) {
++			bool sustained = fast_ramp && cpu_sustained_busy(busy[d], &busy_windows[d]);
++			bool fast_raise = sustained && !boosted && want < cap[d] && level[d] < cap[d];
++
++			if (!cpu_dynamic || boosted || sustained) {
+ 				want = dom[d].top_sustained;
+ 			}
+ 			want = MIN(want, cap[d]);
+ 			if (want > level[d] || level[d] > cap[d]) {
++				down[d] = 0;
++			} else if (fast_ramp && want == level[d]) {
+ 				down[d] = 0;
+ 			} else if (want < level[d] && ++down[d] >= 4) {
+ 				down[d] = 0;
+@@ -876,6 +906,17 @@
+ 				want = level[d];
+ 			}
+ 			if (want != level[d] && set_level(d, want)) {
++				if (fast_raise) {
++					fast_raises[d]++;
++					if (trace_left != 0) {
++						uint64_t ns;
++
++						absolutetime_to_nanoseconds(now, &ns);
++						say("cpu fast ramp: domain=%u from_khz=%u to_khz=%u busy=%u at_us=%llu\n",
++						    d, dom[d].khz[level[d]], dom[d].khz[want], busy[d], ns / NSEC_PER_USEC);
++						trace_left--;
++					}
++				}
+ 				level[d] = want;
+ 			}
+ 			busy_shown[d] = MAX(busy_shown[d], busy[d]);
+@@ -916,6 +957,9 @@
+ 			    busy_shown[0] / 10, domains > 1 ? dom[1].khz[level[1]] : 0, domains > 1 ? level[1] : 0,
+ 			    domains > 1 ? cap[1] : 0, busy_shown[1] / 10, gpu_mhz[gpu], gpu_mhz[gpu_cap], gpu_busy_shown / 10,
+ 			    temp / 10, (temp < 0 ? -temp : temp) % 10, hot_where, gpu_temp / 10, timestamp / NSEC_PER_USEC);
++			if (fast_ramp) {
++				say("cpu fast ramp: raises domain0=%u prime=%u\n", fast_raises[0], fast_raises[1]);
++			}
+ 			{
+ 				char each[96];
+ 				int at = 0;

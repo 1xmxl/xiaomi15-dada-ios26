@@ -1,0 +1,180 @@
+--- a/HakiosBaseband.cpp
++++ b/HakiosBaseband.cpp
+@@ -981,6 +981,11 @@
+ 	uint32_t                      d97d_pops;
+ 	uint32_t                      d97d_writes;
+ 	uint32_t                      d97d_success_mask;
++	bool                          d97e_registered;
++	uint32_t                      d97e_starts[3];
++	uint32_t                      d97e_errors, d97e_sent, d97e_sync;
++	uint32_t                      d97e_early_close, d97e_slow_close;
++	uint64_t                      d97e_open_ms;
+ 	uint32_t                      log_bb_uc;
+ 	uint32_t                      log_bb_ident;
+ 	uint32_t                      log_ctrl_uc;
+@@ -1092,21 +1097,20 @@
+ 	memcpy(dst, args->asyncReference, sizeof(io_user_reference_t) * n);
+ }
+ 
+-static void
++static IOReturn
+ bb_reply_async(const IOExternalMethodArguments *args, IOReturn res,
+     uint32_t count, uint64_t a0 = 0ULL, uint64_t a1 = 0ULL)
+ {
+ 	OSAsyncReference64 ref;
+ 	bb_copy_async_ref(ref, args);
+ 	if (count == 0U) {
+-		(void)HakiosBBAsyncHelper::deliver(ref, res, nullptr, 0U);
+-		return;
++		return HakiosBBAsyncHelper::deliver(ref, res, nullptr, 0U);
+ 	}
+ 	io_user_reference_t vals[2] = { a0, a1 };
+ 	if (count > 2U) {
+ 		count = 2U;
+ 	}
+-	(void)HakiosBBAsyncHelper::deliver(ref, res, vals, count);
++	return HakiosBBAsyncHelper::deliver(ref, res, vals, count);
+ }
+ 
+ /* ---- Channel ring buffer helpers (D2-5: ZERO IOMallocData while holding g_bb->lock) ---- */
+@@ -1248,6 +1252,8 @@
+ 		rd->mem = nullptr;
+ 	}
+ 	(void)HakiosBBAsyncHelper::deliver(rd->ref, res, args, 1U);
++	/* Accepted asynchronous reads own their send right, including on abort. */
++	IOUserClient::releaseAsyncReference64(rd->ref);
+ }
+ 
+ static void
+@@ -2145,6 +2151,10 @@
+ 	bb_abort_channel_reads(fChannel, this, kIOReturnAborted);
+ 	IOLockLock(g_bb->lock);
+ 	if (g_bb->ch[fChannel].owner == this) {
++		if (fChannel == HAKIOS_BB_CH_SAHARA) {
++			if (bb_now_ms() - g_bb->d97e_open_ms >= 4900U) g_bb->d97e_slow_close++;
++			else g_bb->d97e_early_close++;
++		}
+ 		g_bb->ch[fChannel].owner = nullptr;
+ 	}
+ 	IOLockUnlock(g_bb->lock);
+@@ -2350,6 +2360,32 @@
+ 	return kIOReturnBadArgument;
+ }
+ 
++namespace { static void d97e_publish_sahara(void); }
++
++/* The method return transfers ownership. On a send error MIG cleans up. */
++static IOReturn
++d97e_start(uint32_t channel, IOExternalMethodArguments *args)
++{
++	bool track = channel == HAKIOS_BB_CH_SAHARA;
++	if (!bb_is_async(args)) {
++		if (track) (void)__atomic_fetch_add(&g_bb->d97e_sync, 1U, __ATOMIC_RELAXED);
++		return kIOReturnSuccess;
++	}
++	if (track) {
++		unsigned dir = (args->scalarInputCount && args->scalarInput && args->scalarInput[0] <= 1ULL)
++		    ? (unsigned)args->scalarInput[0] : 2U;
++		(void)__atomic_fetch_add(&g_bb->d97e_starts[dir], 1U, __ATOMIC_RELAXED);
++	}
++	IOReturn sent = bb_reply_async(args, kIOReturnSuccess, 0U);
++	if (sent == kIOReturnSuccess) {
++		IOUserClient::releaseAsyncReference64(args->asyncReference);
++		if (track) (void)__atomic_fetch_add(&g_bb->d97e_sent, 1U, __ATOMIC_RELAXED);
++	} else if (track) {
++		(void)__atomic_fetch_add(&g_bb->d97e_errors, 1U, __ATOMIC_RELAXED);
++	}
++	return sent;
++}
++
+ /* A new SAHARA owner cannot consume a HELLO already read by its predecessor.
+  * Only restart the unfinished first handshake, never an active transfer. */
+ static inline bool
+@@ -2381,6 +2417,8 @@
+ 		if (ch->owner == nullptr || ch->owner == this) {
+ 			bool retry = d97d_retry_hello(ch->owner == nullptr, g_bb->modem_ready,
+ 			    g_bb->bootstage, (unsigned)g_bb->sahara.phase);
++			if (!ch->owner && fChannel == HAKIOS_BB_CH_SAHARA)
++				g_bb->d97e_open_ms = bb_now_ms();
+ 			ch->owner = this;
+ 			if (fChannel < 32U) g_bb->d97d_success_mask |= 1U << fChannel;
+ 			ch->opens++;
+@@ -2456,6 +2494,8 @@
+ 		if (new_stage >= HAKIOS_BB_EXEC_PBL) {
+ 			bb_publish_bootstage(new_stage, true);
+ 		}
++		if (fChannel == HAKIOS_BB_CH_PBL && !g_bb->fake_boot)
++			d97e_publish_sahara();
+ 		if (bb_is_async(args)) {
+ 			bb_reply_async(args, kIOReturnSuccess, 2U, img_len, 0ULL);
+ 		}
+@@ -2477,7 +2517,8 @@
+ 		}
+ 		return kIOReturnSuccess;
+ 
+-	case 7U:  /* startChannelAsync(dir): MUST send 0-arg async completion (prevents th::init 5s timeout!) */
++	case 7U: /* startChannelAsync(dir) */
++		return d97e_start(fChannel, args);
+ 	case 8U:  /* mapMemory */
+ 	case 9U:  /* mapMemoryWithClientData */
+ 	case 10U: /* unmapMemory */
+@@ -2972,8 +3013,24 @@
+ 		OSSafeReleaseNULL(svc);
+ 		return nullptr;
+ 	}
+-	svc->registerService();
++	if (ch_idx != HAKIOS_BB_CH_SAHARA || g_bb->fake_boot)
++		svc->registerService();
+ 	return svc;
++}
++
++/* The runtime retains the attached interface for the whole bridge lifetime.
++ * Only match SAHARA after the first PBL sendImage, outside the bridge lock. */
++static void
++d97e_publish_sahara(void)
++{
++	AppleBasebandPCIInterface *svc = nullptr;
++	IOLockLock(g_bb->lock);
++	if (!g_bb->d97e_registered && g_bb->svc_ifaces[HAKIOS_BB_CH_SAHARA]) {
++		g_bb->d97e_registered = true;
++		svc = g_bb->svc_ifaces[HAKIOS_BB_CH_SAHARA];
++	}
++	IOLockUnlock(g_bb->lock);
++	if (svc) svc->registerService();
+ }
+ 
+ static uint32_t
+@@ -3257,7 +3314,10 @@
+ 		rt->svc_ctrl->setBootstageProperty(rt->bootstage, rt->modem_ready);
+ 		made++;
+ 	}
+-	for (uint32_t c = 0U; c < (uint32_t)HAKIOS_BB_CH_COUNT; c++) {
++	/* Store the deferred interface before PBL can accept its first request. */
++	for (uint32_t i = 0U; i < (uint32_t)HAKIOS_BB_CH_COUNT; i++) {
++		uint32_t c = (i == HAKIOS_BB_CH_PBL) ? (uint32_t)HAKIOS_BB_CH_SAHARA :
++		    ((i == HAKIOS_BB_CH_SAHARA) ? (uint32_t)HAKIOS_BB_CH_PBL : i);
+ 		rt->svc_ifaces[c] = bb_publish_svc<AppleBasebandPCIInterface>(pci_parent, c, "AppleBasebandPCIUserClient");
+ 		if (rt->svc_ifaces[c] != nullptr) {
+ 			made++;
+@@ -3820,11 +3880,21 @@
+ 	unsigned image = g_bb->pbl_image_sent ? 1U : 0U;
+ 	unsigned sahara = (unsigned)g_bb->sahara.phase;
+ 	const bb_channel_queue *q = &g_bb->ch[HAKIOS_BB_CH_SAHARA];
++	unsigned slow = g_bb->d97e_slow_close, early = g_bb->d97e_early_close;
++	unsigned visible = g_bb->d97e_registered ? 1U : 0U;
+ 	unsigned opened = g_bb->d97d_success_mask, opens = q->opens, pending = q->count;
+ 	unsigned incoming = q->frames_in, outgoing = q->frames_out, dropped = q->frames_dropped;
+ 	unsigned hellos = g_bb->d97d_hellos, retries = g_bb->d97d_reopens, pops = g_bb->d97d_pops;
+ 	unsigned last = g_bb->sahara.last_cmd, owned = q->owner ? 1U : 0U;
+ 	IOLockUnlock(g_bb->lock);
++	snprintf(line, sizeof(line), "D97e transport phase=%u visible=%u in=%u out=%u other=%u sync=%u sent=%u failed=%u short=%u long=%u\n",
++	    phase, visible, __atomic_load_n(&g_bb->d97e_starts[0], __ATOMIC_RELAXED),
++	    __atomic_load_n(&g_bb->d97e_starts[1], __ATOMIC_RELAXED),
++	    __atomic_load_n(&g_bb->d97e_starts[2], __ATOMIC_RELAXED),
++	    __atomic_load_n(&g_bb->d97e_sync, __ATOMIC_RELAXED),
++	    __atomic_load_n(&g_bb->d97e_sent, __ATOMIC_RELAXED),
++	    __atomic_load_n(&g_bb->d97e_errors, __ATOMIC_RELAXED), early, slow);
++	loader_log_line(line);
+ 	snprintf(line, sizeof(line), "D97d sahara phase=%u opened=%x opens=%u owner=%u hello=%u retries=%u reads=%u pops=%u writes=%u in=%u out=%u queued=%u dropped=%u last=%u\n",
+ 	    phase, opened, opens, owned, hellos, retries,
+ 	    __atomic_load_n(&g_bb->d97d_reads, __ATOMIC_RELAXED), pops,

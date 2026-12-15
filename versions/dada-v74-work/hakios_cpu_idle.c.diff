@@ -1,0 +1,49 @@
+--- a/hakios_cpu_idle.c
++++ b/hakios_cpu_idle.c
+@@ -191,8 +191,9 @@
+ 
+ /* ---- End pure Oryon Prime-aware idle CPU selection --------------------------------------------- */
+ 
+-static uint32_t hakios_prime_mask_inited;
+-static uint64_t hakios_prime_mask_cached;
++/* All-Prime topologies normalize to zero, so all ones is reserved for
++ * the pre-topology state. One acquire load suffices on the scheduler path. */
++static uint64_t hakios_prime_mask_cached = ~0ULL;
+ static int      hakios_prime_bias_mode = 2;     /* v39: 2=gaming/performance (pri>=31 to 4.32 GHz Prime cores) */
+ static uint32_t hakios_sched_panel_dark;        /* 1 while OLED panel is off (v22 P1-6) */
+ /* Keep each source CPU's scheduler counters on a separate cache line. */
+@@ -203,12 +204,9 @@
+ } hakios_sched_stats[MAX_CPUS];
+ 
+ uint64_t hakios_prime_cpu_mask(void);
+-uint64_t
+-hakios_prime_cpu_mask(void)
+-{
+-	if (os_atomic_load(&hakios_prime_mask_inited, acquire) != 0u) {
+-		return hakios_prime_mask_cached;
+-	}
++static __attribute__((noinline, cold)) uint64_t
++hakios_init_prime_mask(void)
++{
+ 	const ml_topology_info_t *topology = ml_get_topology_info();
+ 	if (topology == NULL || topology->num_cpus == 0u) {
+ 		return 0ULL;
+@@ -226,9 +224,16 @@
+ 	if (emask == 0ULL) {
+ 		pmask = 0ULL;
+ 	}
+-	hakios_prime_mask_cached = pmask;
+-	os_atomic_store(&hakios_prime_mask_inited, 1u, release);
++	os_atomic_store(&hakios_prime_mask_cached, pmask, release);
+ 	return pmask;
++}
++
++uint64_t
++hakios_prime_cpu_mask(void)
++{
++	const uint64_t mask = os_atomic_load(&hakios_prime_mask_cached, acquire);
++	if (__builtin_expect(mask == ~0ULL, 0)) return hakios_init_prime_mask();
++	return mask;
+ }
+ 
+ int hakios_prime_bias_get(void);

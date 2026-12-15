@@ -1,0 +1,36 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -1635,7 +1635,8 @@
+ 	const uint32_t queued = fEnqueuedDraw[fSwapFirst][layer];
+ 	if (!now || !queued || (now != last && (queued == now || queued == last))) return false;
+ 	if (!IOLockTryLock(fSwapLock)) return false;
+-	bool skip = false;
++	MiniIOSurface *replacement = NULL;
++	uint32_t replacementTicket = 0;
+ 	if (fSwapsWaiting > 1) {
+ 		const unsigned n = (fSwapFirst + 1) % SWAP_QUEUE;
+ 		const uint8_t *next = fSwap[n];
+@@ -1650,13 +1651,21 @@
+ 		    !d[0] && !d[1] && ((!d[2] && !d[3]) ||
+ 		    ((uint32_t)d[2] == fWidth && (uint32_t)d[3] == fHeight))) {
+ 			const uint32_t ticket = __atomic_load_n(&other->drawn, __ATOMIC_ACQUIRE);
+-			skip = ticket && ticket == fEnqueuedDraw[n][layer];
++			bool skip = ticket && ticket == fEnqueuedDraw[n][layer];
+ 			for (unsigned i = 0; i < SHOWN_SLOTS; ++i)
+ 				if (fShown[i].sid == other->sid && fShown[i].drawn == ticket) skip = false;
++			if (skip) {
++				replacement = other;
++				replacementTicket = ticket;
++			}
+ 		}
+ 	}
+ 	IOLockUnlock(fSwapLock);
+-	return skip;
++	/* Only the presenter drains this queue. The next slot still holds
++	 * the surface. Never nest the queue lock with a GPU lock and never
++	 * sleep for a possible replacement. Verify the exact draw again. */
++	if (!replacement || !MiniIOSurfaceDrawn(replacement, 0)) return false;
++	return __atomic_load_n(&replacement->drawn, __ATOMIC_ACQUIRE) == replacementTicket;
+ }
+ 
+ void

@@ -1,0 +1,157 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -246,6 +246,8 @@
+ extern "C" void hakios_cputop_start(void);
+ static uint64_t gGPUFairWaits, gGPUFairWaited;  /* submissions that waited so, and for how long together (absolute time) */
+ static TUNABLE(uint32_t, gGPUClientSnapshot, "gpu_client_snapshot", 1);
++static TUNABLE(uint32_t, gGPUWaitPrecision, "gpu_wait_precision", 0);
++enum { GPU_WAIT_OLD, GPU_WAIT_POLL, GPU_WAIT_SHORT, GPU_WAIT_LONG, GPU_WAIT_CLASSES };
+ static bool gGPUSaidSetIova;                    /* MSM_INFO_SET_IOVA has been refused out loud once */
+ 
+ /* What the last seconds' submissions were and cost here, for the log. */
+@@ -256,17 +258,22 @@
+ 	uint64_t hostFlushedBytes;
+ 	uint64_t flushed;                       /* bytes sent out of the cache */
+ 	uint32_t submissions, commands, buffers, surfaces, waits, over;
++	uint32_t fenceRequests[2][GPU_WAIT_CLASSES]; /* window server / other processes */
++	uint32_t fenceTimeouts[2][GPU_WAIT_CLASSES];
+ 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
+ 	uint64_t making;                        /* ... and the time it took to make the others */
+ } gGPUStat;
+ 
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+ static bool
+-gpuWait(uint32_t fence, uint64_t milliseconds)
+-{
+-	uint64_t began = mach_absolute_time(), patience;
+-
+-	nanoseconds_to_absolutetime(milliseconds * NSEC_PER_MSEC, &patience);
++gpuWaitNs(uint32_t fence, uint64_t nanoseconds, bool precise)
++{
++	uint64_t began = mach_absolute_time(), patience, poll;
++
++	nanoseconds_to_absolutetime(nanoseconds, &patience);
++	if (precise) {
++		clock_interval_to_absolutetime_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC, &poll);
++	}
+ 	for (bool waited = false;; waited = true) {
+ 		if (redwood_gpu_done(fence)) {
+ 			if (waited) {
+@@ -279,7 +286,12 @@
+ 			break;                  /* (a GPU that has stopped answering is not waited for again) */
+ 		}
+ 		IOLockUnlock(gGPULock);
+-		delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
++		if (precise) {
++			uint64_t now = mach_absolute_time();
++			clock_delay_until(MIN(now + poll, began + patience));
++		} else {
++			delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
++		}
+ 		IOLockLock(gGPULock);
+ 	}
+ 	/*
+@@ -290,11 +302,17 @@
+ 	 * this run: a GPU that may yet write memory of ours is given nothing more. Either way this
+ 	 * wait has failed, and says so: the submission did not finish.
+ 	 */
+-	if (milliseconds >= 1000 && !gGPUReported) {
++	if (nanoseconds >= NSEC_PER_SEC && !gGPUReported) {
+ 		redwood_gpu_report("no answer");
+ 		gGPUReported = !redwood_gpu_recover();
+ 	}
+ 	return false;
++}
++
++static bool
++gpuWait(uint32_t fence, uint64_t milliseconds)
++{
++	return gpuWaitNs(fence, milliseconds * NSEC_PER_MSEC, false);
+ }
+ 
+ /*
+@@ -401,6 +419,36 @@
+ 		return 0;
+ 	}
+ 	return (uint64_t) left / NSEC_PER_MSEC > GPU_PATIENCE_MS ? GPU_PATIENCE_MS : (uint64_t) left / NSEC_PER_MSEC;
++}
++
++/*
++ * The Darwin transport submits absolute deadlines. Fence status queries usually reach the
++ * kernel a few microseconds after their deadline; an old deadline and a live short wait
++ * are worth distinguishing. Preserve the existing clock and 5-second bound.
++ */
++static uint64_t
++fenceWaitBudget(const struct msm_timespec *when, unsigned *category)
++{
++	uint64_t now, deadline, left;
++	const uint64_t maximum = GPU_PATIENCE_MS * (uint64_t)NSEC_PER_MSEC;
++
++	if (when->seconds < 0 || when->nanoseconds < 0 || when->nanoseconds >= NSEC_PER_SEC) {
++		*category = GPU_WAIT_OLD;
++		return 0;
++	}
++	if ((uint64_t)when->seconds > (UINT64_MAX - (uint64_t)when->nanoseconds) / NSEC_PER_SEC) {
++		*category = GPU_WAIT_LONG;
++		return maximum;
++	}
++	deadline = (uint64_t)when->seconds * NSEC_PER_SEC + (uint64_t)when->nanoseconds;
++	absolutetime_to_nanoseconds(mach_continuous_time(), &now);
++	if (deadline <= now) {
++		*category = deadline && now - deadline < NSEC_PER_MSEC ? GPU_WAIT_POLL : GPU_WAIT_OLD;
++		return 0;
++	}
++	left = deadline - now;
++	*category = left < NSEC_PER_MSEC ? GPU_WAIT_SHORT : GPU_WAIT_LONG;
++	return MIN(left, maximum);
+ }
+ 
+ /*
+@@ -1597,6 +1645,14 @@
+ 		    gGPUStat.waits, gGPUStat.waits ? waiting / NSEC_PER_USEC / gGPUStat.waits : 0, gGPUStat.over,
+ 		    gGPUStat.surfaces, gGPUStat.surfaces ? taking / NSEC_PER_USEC / gGPUStat.surfaces : 0, fBufferCount,
+ 		    fBufferBytes >> 20);
++		for (unsigned client = 0; client < 2; client++) {
++			const uint32_t *rqs = gGPUStat.fenceRequests[client];
++			const uint32_t *timeouts = gGPUStat.fenceTimeouts[client];
++
++			IOLog("RedwoodGPU: fence waits %s: old=%u/%u poll=%u/%u short=%u/%u long=%u/%u\n",
++			    client == 0 ? "backboardd" : "other", timeouts[0], rqs[0], timeouts[1], rqs[1],
++			    timeouts[2], rqs[2], timeouts[3], rqs[3]);
++		}
+ 		if (gGPUStat.hostTrackedBytes || gGPUStat.hostReadOnlyBytes || gGPUStat.hostFlushedBytes) {
+ 			IOLog("RedwoodGPU: host-cache/sub: rw_flushed=%llu KB ro_skipped=%llu KB track_skipped=%llu KB\n",
+ 			    gGPUStat.hostFlushedBytes / gGPUStat.submissions / 1024,
+@@ -1789,12 +1845,21 @@
+ 	case kMsmGemSubmit:
+ 		ret = submit(&r.submit);
+ 		break;
+-	case kMsmWaitFence:
++	case kMsmWaitFence: {
++		unsigned category;
++		const unsigned client = fYields ? 1 : 0;
++		const bool precise = gGPUWaitPrecision != 0;
++
+ 		waitBegan = mach_absolute_time();
+ 		IOLockLock(gGPULock);
+-		patience = millisecondsUntil(&r.waitFence.timeout);
+-		if (!gpuWait(r.waitFence.fence, patience)) {
++		patience = fenceWaitBudget(&r.waitFence.timeout, &category);
++		gGPUStat.fenceRequests[client][category]++;
++		if (!precise) {
++			patience = patience / NSEC_PER_MSEC * NSEC_PER_MSEC;
++		}
++		if (!gpuWaitNs(r.waitFence.fence, patience, precise)) {
+ 			ret = kIOReturnTimeout;
++			gGPUStat.fenceTimeouts[client][category]++;
+ 			if (patience == 0) {
+ 				waitOver(&r.waitFence.timeout, r.waitFence.fence);
+ 			}
+@@ -1802,6 +1867,7 @@
+ 		IOLockUnlock(gGPULock);
+ 		slowWait("fence", waitBegan);
+ 		break;
++	}
+ 	case kMsmGemMadvise:
+ 		r.madvise.retained = 1;
+ 		break;

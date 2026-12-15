@@ -1,0 +1,4 @@
+from pathlib import Path as P
+s=P('../dada-port90/pack91.py').read_text().replace(' prev=z\n'," prev=z.parent/'dada-port90'\n").replace("internal/port90","internal/port91").replace("prev/'verified90","prev/'verified91").replace("z/'verified91","z/'verified92").replace("dest=d/'port91","dest=d/'port92").replace("joined91-kernel","joined92-kernel").replace("dada-port90/joined","dada-port92/joined").replace("ff04bf9107d834ae16a80c1cf8844769e4b5d9121830b6390fa5de8296772c8c","3e67cdfa2341b10a3770a887259221fadc8ae6f9c51319268c097d531b71ab11").replace("tests90.log","tests92.log").replace("wait90.log","wait92.log").replace("b'fb_clear_on_present',","b'fb_clear_on_present',b'fb_scan_overlap_inv',").replace("  assert len(args)","  args.append('core0_idle=2')\n  assert len(args)")
+P('pack92.py').write_text(s)
+

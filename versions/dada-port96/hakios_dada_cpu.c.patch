@@ -1,0 +1,410 @@
+--- a/hakios_dada_cpu.c
++++ b/hakios_dada_cpu.c
+@@ -535,6 +535,94 @@
+ 	uint32_t khz[64];
+ } dom[4];
+ static uint32_t domains;
++/* SM8750. Adapted from annibale_cpufreq.c (iola1999, f3f0e7b).
++ * All state has one owner: cpu_thread, later governor_thread. */
++struct d96_map { uint32_t key[64]; };
++static struct d96_map keys96[4];
++
++static bool d96_add(uint32_t *freq, struct d96_map *map, uint32_t pos,
++    const uint32_t *e, uint32_t words, bool indexed)
++{
++	if (pos >= 64 || (words != 3 && words != 5) || (indexed && words != 5)) return false;
++	uint32_t f = words == 5 && e[3] ? e[3] : e[0];
++	uint32_t key = indexed ? e[4] : e[0];
++	if (!f || f > 10000000u || key == ~0u) return false;
++	for (uint32_t i = 0; i < pos; i++)
++		if (freq[i] == f || map->key[i] == key) return false;
++	while (pos && freq[pos-1] > f) {
++		freq[pos] = freq[pos-1]; map->key[pos] = map->key[pos-1]; pos--;
++	}
++	freq[pos] = f; map->key[pos] = key;
++	return true;
++}
++
++static int32_t d96_decode(const struct d96_map *map, uint32_t count,
++    int transport, const uint32_t *out, uint32_t n)
++{
++	if (transport || n != 2 || out[0] || count > 64) return -1;
++	for (uint32_t i = 0; i < count; i++) if (map->key[i] == out[1]) return (int32_t)i;
++	return -1;
++}
++
++struct d96_sample { uint64_t stamp; int32_t t; bool valid; };
++struct d96_heat {
++	int32_t prev;
++	uint32_t shadow, held, recovered, missing, reused, expired, last_mask;
++	bool initialized, clean;
++};
++static struct d96_sample seen96[2][15];
++static struct d96_heat heat96[2];
++static bool d96_measure(struct d96_sample *s, uint64_t ms, uint32_t raw,
++    int32_t *value, struct d96_heat *h)
++{
++	int32_t t = (int32_t)(raw << 20) >> 20;
++	if ((raw & (1u << 21)) && t > -2000 && t < 1500) {
++		s->stamp = ms; s->valid = true; s->t = t; *value = t;
++		return true;
++	}
++	h->missing++;
++	if (s->valid && ms >= s->stamp && ms - s->stamp <= 200u) {
++		h->reused++; *value = s->t;
++	} else {
++		if (s->valid) h->expired++;
++		s->valid = false; *value = INT32_MIN;
++	}
++	return false;
++}
++
++/* Track the original ceiling in parallel. Never defer the first cut, a rising
++ * temperature, a sustained plateau, or severe cooling. One level of headroom
++ * at most. Incomplete TSENS coverage cannot create a recovery opportunity. */
++static uint32_t d96_adjust(struct d96_heat *h, uint32_t cur, uint32_t normal,
++    uint32_t reference, uint32_t top, int32_t t, int32_t soc,
++    bool clean, bool allow, bool perf)
++{
++	uint32_t next = normal;
++	bool safe = allow && clean && h->clean && h->initialized && t >= 0 &&
++	    soc >= t && soc <= 1040 && t <= 1020 && h->prev <= 1020;
++	if (safe && perf && cur < top && h->prev > 990 && t > 990 &&
++	    h->prev - t >= 5 && normal + 1u == cur && cur == h->shadow) {
++		next = cur;
++	}
++	if (safe && t < 900 && soc < 990 && t <= h->prev &&
++	    normal > cur && normal < top && (normal == cur + 1u ||
++	    (t <= 820 && soc < 900 && h->prev - t >= 50))) next++;
++	/* A large thermal excursion, battery event or invalid observation clears the credit. */
++	next = MIN(next, reference + (safe ? 1u : 0u));
++	if (!clean && next > cur) next = cur;
++	if (next > normal && normal < cur) h->held++;
++	if (next > normal && normal > cur) h->recovered++;
++	h->prev = t; h->clean = clean; h->initialized = true; h->shadow = reference;
++	return next;
++}
++
++static int32_t d96_read(uint32_t d)
++{
++	uint32_t reply[4], n = 0;
++	int rc = scmi(SCMI_PERF, 8, &d, 1, reply, 4, &n);
++	return d96_decode(&keys96[d], dom[d].levels, rc, reply, n);
++}
++
+ 
+ /* Runtime CPU performance profile & telemetry (0 B cmdline growth; default profile 0 = balanced). */
+ static volatile int      g_cpu_profile;            /* 0=balanced(2.4G), 1=perf(3.07/3.53G), 2=gaming(3.53/4.09G) */
+@@ -1085,13 +1173,13 @@
+ 		clocks("as the boot left them");
+ 	}
+ 	r = scmi(SCMI_PERF, 0, NULL, 0, out, 64, &n);
+-	if (r || n < 2) {
++	if (r || n < 2 || out[0]) {
+ 		say("SCMI performance protocol: no answer (%d, %u words; channel status %#x)\n", r, n, rd(shmem + 4));
+ 		return;
+ 	}
+ 	version = out[1];
+ 	r = scmi(SCMI_PERF, 1, NULL, 0, out, 64, &n);
+-	domains = (!r && n >= 2) ? MIN(out[1] & 0xffff, 4u) : 0;
++	domains = (!r && n >= 2 && !out[0]) ? MIN(out[1] & 0xffff, 4u) : 0;
+ 	say("SCMI performance protocol %#x: %u domains\n", version, domains);
+ 	for (uint32_t d = 0; d < domains; d++) {
+ 		uint32_t index = 0, entry = (version >> 16) >= 4 ? 5 : 3;
+@@ -1099,7 +1187,12 @@
+ 
+ 		in[0] = d;
+ 		r = scmi(SCMI_PERF, 3, in, 1, out, 64, &n);
+-		if (!r && n >= 9) {
++		if (r || n < 5 || out[0]) {
++			say("D96 domain %u attributes unavailable\n", d);
++			return;
++		}
++		bool indexed = entry == 5 && (out[1] & (1u << 25));
++		if (n >= 9) {
+ 			memcpy(name, &out[5], 16);
+ 		}
+ 		dom[d].sustained_khz = n > 3 ? out[3] : 0;
+@@ -1107,22 +1200,23 @@
+ 			in[0] = d;
+ 			in[1] = index;
+ 			r = scmi(SCMI_PERF, 4, in, 2, out, 64, &n);
+-			if (r || n < 2 || out[0] != 0) {
+-				break;
+-			}
++			if (r || n < 2 || out[0]) { say("D96 table read failed d=%u\n",d); return; }
+ 			uint32_t got = out[1] & 0xfff, left = out[1] >> 16;
+-
+-			for (uint32_t i = 0; i < got && 2 + (i + 1) * entry <= n && index + i < 64; i++) {
+-				const uint32_t *e = &out[2 + i * entry];
+-
+-				dom[d].khz[index + i] = entry == 5 ? e[3] : e[0];
++			if (!got || got > (n-2u)/entry || index+got+left > 64u) {
++				say("D96 bad table size d=%u\n",d); return;
++			}
++			for (uint32_t i=0; i<got; i++) {
++				if (!d96_add(dom[d].khz, &keys96[d], index+i, &out[2+i*entry], entry, indexed)) {
++					say("D96 invalid level d=%u\n",d); return;
++				}
+ 			}
+ 			index += got;
+-			if (!left || !got) {
+-				break;
+-			}
+-		}
+-		dom[d].levels = MIN(index, 64u);
++			if (!left) break;
++		}
++		dom[d].levels = index;
++		uint32_t remaps = 0;
++		for (uint32_t i=0;i<index;i++) remaps += keys96[d].key[i] != i;
++		say("D96 SCMI d=%u indexed=%u remapped=%u\n",d,(unsigned)indexed,remaps);
+ 		dom[d].top_sustained = 0;
+ 		for (uint32_t l = 0; l < dom[d].levels; l++) {
+ 			if (dom[d].khz[l] <= dom[d].sustained_khz || dom[d].sustained_khz == 0) {
+@@ -1131,8 +1225,7 @@
+ 		}
+ 		dom[d].hw_sustained = dom[d].top_sustained;
+ 		in[0] = d;
+-		r = scmi(SCMI_PERF, 8, in, 1, out, 64, &n);
+-		dom[d].now = (!r && n > 1) ? out[1] : ~0u;
++		dom[d].now = (uint32_t)d96_read(d);
+ 		say("domain %u '%s': %u levels, %u .. %u kHz, sustained %u kHz (level %u), level now %d\n", d, name,
+ 		    dom[d].levels, dom[d].khz[0], dom[d].levels ? dom[d].khz[dom[d].levels - 1] : 0, dom[d].sustained_khz,
+ 		    dom[d].top_sustained, (int)dom[d].now);
+@@ -1158,14 +1251,14 @@
+ 	}
+ 	for (uint32_t d = 0; d < domains; d++) {
+ 		in[0] = d;
+-		in[1] = dom[d].top_sustained;
++		in[1] = keys96[d].key[dom[d].top_sustained];
+ 		r = scmi(SCMI_PERF, 7, in, 2, out, 8, &n);
+-		in[0] = d;
+-		if (scmi(SCMI_PERF, 8, in, 1, out + 4, 4, &n) == 0 && n > 1 && out[4] == 0u && out[5] < dom[d].levels) {
+-			dom[d].now = out[5];
+-		}
++		if (!n) out[0] = ~0u;
++		int32_t actual96 = d96_read(d);
++		if (actual96 >= 0) dom[d].now = (uint32_t)actual96;
++		else if (!r && !out[0]) dom[d].now = dom[d].top_sustained;
+ 		say("domain %u asked for level %u (%u kHz): %d/%d, level now %d\n", d, dom[d].top_sustained,
+-		    dom[d].khz[dom[d].top_sustained], r, (int)out[0], (int)out[5]);
++		    dom[d].khz[dom[d].top_sustained], r, (int)out[0], actual96);
+ 	}
+ 	if (stage == 1 || boot_log != 0u) {
+ 		delay_for_interval(50, NSEC_PER_MSEC);
+@@ -1286,51 +1379,32 @@
+ static int32_t any_too_hot = 950;   /* any sensor over this halves every cap (dadaanyhot, tenths; was 110 C) */
+ #define ANY_TOO_HOT             any_too_hot
+ 
+-/* the hottest valid sensor of controller c, sensors from..to, in tenths of a degree, or INT32_MIN */
+-static int32_t hottest_of(unsigned c, uint32_t from, uint32_t to);
+-
+ static const uint64_t tsens_tm[] = { 0x0c228000, 0x0c229000, 0x0c22a000, 0x0c22b000 };
+ static const uint32_t tsens_count[] = { 15, 7, 16, 9 };
+ static vm_offset_t tsens_va[4];
+ 
+-static int32_t
+-hottest_of(unsigned c, uint32_t from, uint32_t to)
++/* One physical read per sensor on the full pass. Refresh Prime separately
++ * during short turbo intervals. No stale low value can permit acceleration. */
++static bool d96_covered[2];
++static int32_t d96_scan(unsigned c, uint64_t ms, int32_t *global)
+ {
+ 	int32_t best = INT32_MIN;
+-
+-	if (tsens_va[c] == 0) {
+-		tsens_va[c] = ml_io_map(tsens_tm[c], 0x1000);
+-	}
+-	for (uint32_t s = from; tsens_va[c] != 0 && s <= to && s < tsens_count[c]; s++) {
+-		uint32_t v = rd(tsens_va[c] + 0xa0 + 4 * s);
++	uint32_t mask = 0, seen = 0;
++	if (!tsens_va[c]) tsens_va[c] = ml_io_map(tsens_tm[c], 0x1000);
++	for (uint32_t s = global ? 0 : 1; tsens_va[c] && s < tsens_count[c]; s++) {
++		uint32_t v = rd(tsens_va[c] + 0xa0 + 4*s);
+ 		int32_t t = (int32_t)(v << 20) >> 20;
+-
+-		if ((v & (1u << 21)) && t > best && t < 1500) {
+-			best = t;
+-		}
+-	}
+-	return best;
+-}
+-
+-/* the hottest valid sensor, in tenths of a degree, or INT32_MIN */
+-static int32_t
+-hottest(void)
+-{
+-	int32_t best = INT32_MIN;
+-
+-	for (unsigned c = 0; c < 4; c++) {
+-		if (tsens_va[c] == 0) {
+-			tsens_va[c] = ml_io_map(tsens_tm[c], 0x1000);
+-		}
+-		for (uint32_t s = 0; tsens_va[c] != 0 && s < tsens_count[c]; s++) {
+-			uint32_t v = rd(tsens_va[c] + 0xa0 + 4 * s);
+-			int32_t t = (int32_t)(v << 20) >> 20;
+-
+-			if ((v & (1u << 21)) && t > best && t < 1500) {
+-				best = t;
+-				hot_where = c * 100 + s;
+-			}
+-		}
++		if (c < 2 && s) {
++			if (d96_measure(&seen96[c][s], ms, v, &t, &heat96[c])) mask |= 1u << s;
++			if (t != INT32_MIN) seen |= 1u << s;
++		} else if (!(v & (1u<<21)) || t >= 1500 || t <= -2000) continue;
++		if (global && t > *global) { *global = t; hot_where = 100*c+s; }
++		if (s && (c != 2 || s <= 8) && t > best) best = t;
++	}
++	if (c < 2) {
++		struct d96_heat *h = &heat96[c];
++		d96_covered[c] = mask && mask == seen && !(h->last_mask & ~mask) && best >= 0;
++		h->last_mask |= mask;
+ 	}
+ 	return best;
+ }
+@@ -1338,7 +1412,8 @@
+ static bool
+ set_level(uint32_t d, uint32_t level)
+ {
+-	uint32_t in[2] = { d, level }, out[4], n = 0;
++	if (d >= domains || level >= dom[d].levels) return false;
++	uint32_t in[2] = { d, keys96[d].key[level] }, out[4], n = 0;
+ 
+ 	return scmi(SCMI_PERF, 7, in, 2, out, 4, &n) == 0 && n >= 1 && out[0] == 0;
+ }
+@@ -4678,11 +4753,14 @@
+ 	uint32_t dark_ticks = 0, dark_gpu_idle_ticks = 0, bright_gpu_idle_ticks = 0, cur_ddr_ib = 0, batt_therm_lvl = 0;
+ 	struct dada_batt_therm_state_w30 batt_therm_st = { 0, 0 };
+ 	uint32_t wake_grace_ticks = 0u, gov_log_emits = 0u;
++	uint32_t high96[2] = {0}, span96 = 0, errors96[2] = {0};
+ 	uint32_t ddr_failed = 0, ddr_pairs = 0, sample_ms = 0;
+ 	int32_t last_log_temp = INT32_MIN, last_log_gpu_temp = INT32_MIN;
+ 	bool last_log_dark = false, last_log_acv = false;
+ 	uint32_t last_log_ddr_ib = 0u;
+ 	int32_t batt_dc = -2730;
++	uint32_t adapt96 = 1;
++	(void)PE_parse_boot_argn("dada_adapt", &adapt96, sizeof(adapt96));
+ 	
+ 	uint64_t gpu_submits_was = (hakios_dada_gpu_total_submits != NULL) ? hakios_dada_gpu_total_submits() : 0ull;
+ 	bool gpu_dark_idle = false, gpu_bright_idle = false, acv_dropped = false, quiet_light = false;
+@@ -4953,6 +5031,11 @@
+ 					window_ms = WINDOW_MS;
+ 				}
+ 			}
++			if (domains == 2) {
++				span96 += window_ms;
++				for (uint32_t d=0; d<2; d++)
++					if (level[d]+1u == dom[d].levels) high96[d] += window_ms;
++			}
+ 			last_max_cpu_busy = max_cpu_busy;
+ 			last_gpu_busy = gpu_busy;
+ 			gpu_was = gpu_now;
+@@ -4971,6 +5054,7 @@
+ 			uint32_t gen = g_cpu_cfg_gen;
+ 			if (gen != cfg_gen_seen) {
+ 				cfg_gen_seen = gen;
++				heat96[0].initialized = heat96[1].initialized = false;
+ 				dada_cpu_profile_params(g_cpu_profile, boot_max_khz, g_cpu_max_khz_override,
+ 				    g_prime_max_khz_override, hot, cool, too_hot, therm_split != 0, &pcfg);
+ 				any_too_hot_eff = dada_any_too_hot_dc_w52(nx789j, any_too_hot_explicit,
+@@ -5000,20 +5084,43 @@
+ 		 * skip on short_sample early touch/GPU-burst wakes so ticks % 5 / % 25 never double-step. */
+ 		if (!short_sample) {
+ 			if (ticks % 5 == 0 || sleep_ms >= 1000u) {
+-				temp = hottest();
++				uint64_t ns96;
++				absolutetime_to_nanoseconds(now, &ns96);
++				temp = INT32_MIN;
++				int32_t groups96[4];
++				for (unsigned c = 0; c < 4; c++)
++					groups96[c] = d96_scan(c, ns96/NSEC_PER_MSEC, &temp);
+ 				if (temp > -2000 && temp < 1500) {
+ 					g_soc_temp_dc = temp;
+ 				}
+ 				for (uint32_t d = 0; d < domains; d++) {
+ 					/* (split: the six by tsens0 1-14, the two by tsens1 1-6; more domains go by everything) */
+-					int32_t t = !therm_split ? temp : d == 0 ? hottest_of(0, 1, 14) : d == 1 ? hottest_of(1, 1, 6) : temp;
++					int32_t t = therm_split && d < 2 ? groups96[d] : temp;
+ 					dom_temp[d] = t;
+-					cap[d] = dada_cpu_thermal_step_cap_w52(nx789j, therm_split != 0,
++					uint32_t normal96 = dada_cpu_thermal_step_cap_w52(nx789j, therm_split != 0,
+ 					    g_cpu_profile, fan_duty_now, d, t, temp,
+ 					    pcfg.cpu_hot_dc, pcfg.cpu_cool_dc, pcfg.cpu_too_hot_dc,
+ 					    any_too_hot_eff, cap[d], dom[d].top_sustained);
++					if (d < 2 && therm_split) {
++						struct d96_heat *h = &heat96[d];
++						uint32_t ref = normal96;
++						if (h->initialized && h->shadow != cap[d])
++							ref = dada_cpu_thermal_step_cap_w52(nx789j, true, g_cpu_profile, fan_duty_now,
++							    d, t, temp, pcfg.cpu_hot_dc, pcfg.cpu_cool_dc, pcfg.cpu_too_hot_dc,
++							    any_too_hot_eff, h->shadow, dom[d].top_sustained);
++						bool allow = adapt96 && nx789j && g_cpu_profile == 2 && fan_duty_now == 0 &&
++						    g_batt_therm_en && !batt_therm_lvl && batt_dc > 0 && batt_dc < 395 &&
++						    !dark_sleep && sleep_ms <= WINDOW_MS && !any_too_hot_explicit &&
++						    pcfg.cpu_hot_dc == 950 && pcfg.cpu_cool_dc == 870 && pcfg.cpu_too_hot_dc == 1020;
++						cap[d] = d96_adjust(h, cap[d], normal96, ref, dom[d].top_sustained,
++						    t, temp, d96_covered[d], allow, d == 0);
++						if (t == INT32_MIN) {
++							cap[d] = MIN(cap[d],dom[d].top_sustained/2u);
++							h->shadow = MIN(h->shadow,cap[d]);
++						}
++					} else cap[d] = normal96;
+ 				}
+-				gpu_temp = therm_split ? hottest_of(2, 1, 8) : temp;
++				gpu_temp = therm_split ? groups96[2] : temp;
+ 				if (gpu_temp > -2000 && gpu_temp < 1500) {
+ 					g_gpu_temp_dc = gpu_temp;
+ 				}
+@@ -5066,8 +5173,10 @@
+ 				}
+ 			} else if (therm_split && domains > 1u && level[1] > dom[1].hw_sustained) {
+ 				/* Wave-52 fast 20 ms Prime junction watch while above hw_sustained (6 MMIO reads < 1 us) */
+-				int32_t pt = hottest_of(1, 1, 6);
+-				if (pt > -2000 && pt < 1500) {
++				uint64_t ns96;
++				absolutetime_to_nanoseconds(now, &ns96);
++				int32_t pt = d96_scan(1, ns96/NSEC_PER_MSEC, NULL);
++				if (pt >= 0 && pt < 1500) {
+ 					dom_temp[1] = pt;
+ 				}
+ 			}
+@@ -5190,7 +5299,7 @@
+ 		for (uint32_t d = 0; d < domains; d++) {
+ 			uint32_t b_khz = (d == 1u) ? bcaps.prime_max_khz : bcaps.perf_max_khz;
+ 			eff_cap[d] = cap[d];
+-			if (d == 1u) {
++			if (d == 1u && d96_covered[1] && dom_temp[1] >= 0) {
+ 				int32_t prime_t = (dom_temp[1] > -2000 && dom_temp[1] < 1500) ? dom_temp[1] : temp;
+ 				eff_cap[d] = dada_cpu_prime_sc_turbo_cap_w52(g_prime_turbo_en != 0,
+ 				    g_cpu_profile, panel_dark, compute_burst, eff_cap[d],
+@@ -5557,7 +5666,7 @@
+ 		g_stat_gpu_busy = gpu_busy / 10u;
+ 		g_stat_gpu_ema_busy = gpu_ema / 10u;
+ 		g_stat_ddr_ib = cur_ddr_ib;
+-		if (!short_sample && !panel_dark) {
++		if (gov_log && !short_sample && !panel_dark) {
+ 			sample_ms += window_ms;
+ 			if (sample_ms >= 2000u) {
+ 				sample_ms = 0;
+@@ -5607,6 +5716,19 @@
+ 				uint64_t eff_span_ns = (uint64_t)dada_gov_log_span_ms_w28(gov_log != 0u, panel_dark,
+ 				    gov_log_emits, has_evt) * NSEC_PER_MSEC;
+ 				if (stat_ns >= eff_span_ns) {
++					if (domains == 2) {
++						uint32_t d = gov_log_emits & 1u;
++						struct d96_heat *h = &heat96[d];
++						int32_t got = -2;
++						if (!panel_dark && errors96[d] < 2 && temp >= 0 && temp < 1070) {
++							got = d96_read(d);
++							errors96[d] += got < 0;
++						}
++						say("D96 ms=%u top=%u,%u batt=%d\n",span96,high96[0],high96[1],batt_dc);
++						span96 = high96[0] = high96[1] = 0;
++						say("D96 d=%u sel=%u fw=%d cap=%u base=%u hold=%u rise=%u miss=%u reuse=%u exp=%u\n",
++						    d,level[d],got,cap[d],h->shadow,h->held,h->recovered,h->missing,h->reused,h->expired);
++					}
+ 					uint32_t span_s = (uint32_t)((stat_ns + (NSEC_PER_SEC / 2u)) / NSEC_PER_SEC);
+ 					uint32_t gpu_avg_pct = gpu_busy_sum / stat_samples / 10u;
+ 					if (span_s == 0u) {

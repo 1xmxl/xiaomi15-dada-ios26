@@ -1,0 +1,4 @@
+PASS PrimarySlot TLV 0x10
+PASS SecondarySlot TLV 0x11
+PASS one-byte slot serialization and separate DSD subscription switch
+function hash f662cc18785492d682764052fde983195cfd6900d27b390afb5978efacbb9dae

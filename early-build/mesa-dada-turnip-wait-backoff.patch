@@ -1,0 +1,32 @@
+--- a/src/vulkan/runtime/vk_sync.c
++++ b/src/vulkan/runtime/vk_sync.c
+@@ -410,10 +410,11 @@
+       return waits[0].sync->type->wait_many(device, wait_count, waits,
+                                             wait_flags, abs_timeout_ns);
+    } else if (wait_flags & VK_SYNC_WAIT_ANY) {
+-      /* If we have multiple syncs and they don't support wait_any or they're
+-       * not all the same type, there's nothing better we can do than spin.
++      /* Poll once before delaying. Infinite waits on the Darwin port can
++       * otherwise busy-loop on timeline emulation while the GPU is working.
++       * Preserve the original precision for finite and zero-time waits.
+        */
+-      do {
++      for (;;) {
+          for (uint32_t i = 0; i < wait_count; i++) {
+             VkResult result = __vk_sync_wait(device, waits[i].sync,
+                                              waits[i].wait_value,
+@@ -422,7 +423,13 @@
+             if (result != VK_TIMEOUT)
+                return result;
+          }
+-      } while (os_time_get_nano() < abs_timeout_ns);
++         if ((uint64_t)os_time_get_nano() >= abs_timeout_ns)
++            break;
++#ifdef __APPLE__
++         if (abs_timeout_ns == OS_TIMEOUT_INFINITE)
++            os_time_sleep(100);
++#endif
++      }
+ 
+       return VK_TIMEOUT;
+    } else {

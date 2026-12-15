@@ -1,0 +1,129 @@
+{
+  "profile": "bridge-a",
+  "logs": 24,
+  "usb_errors": 0,
+  "ready_ms": [
+    634
+  ],
+  "registered_rounds": [],
+  "bridge_traffic": true,
+  "shutdown_verified": true,
+  "discovery": [
+    "D97g qmux phase=0 matched=0 blocked=0 bad_svc=0 remote=0 route=0 assigned=0 forwarded=0",
+    "D97g qmux phase=1 matched=1 blocked=0 bad_svc=11 remote=113 route=357 assigned=31 forwarded=31",
+    "D97g qmux phase=2 matched=1 blocked=0 bad_svc=11 remote=113 route=358 assigned=31 forwarded=31",
+    "D97g qmux phase=3 matched=1 blocked=0 bad_svc=11 remote=169 route=554 assigned=31 forwarded=31",
+    "D97g qmux phase=4 matched=1 blocked=0 bad_svc=11 remote=169 route=555 assigned=31 forwarded=31"
+  ],
+  "stages": {
+    "policy": {
+      "0": {
+        "prov": 0,
+        "slot": 0,
+        "dds": 0,
+        "attach": 0,
+        "coex": 0,
+        "nas_local": 0,
+        "nas_route": 0,
+        "reset": 0,
+        "map": 0
+      },
+      "1": {
+        "prov": 0,
+        "slot": 0,
+        "dds": 1,
+        "attach": 0,
+        "coex": 13,
+        "nas_local": 13,
+        "nas_route": 9,
+        "reset": 0,
+        "map": 1
+      },
+      "2": {
+        "prov": 0,
+        "slot": 0,
+        "dds": 4,
+        "attach": 0,
+        "coex": 13,
+        "nas_local": 13,
+        "nas_route": 9,
+        "reset": 0,
+        "map": 4
+      },
+      "3": {
+        "prov": 0,
+        "slot": 0,
+        "dds": 8,
+        "attach": 0,
+        "coex": 19,
+        "nas_local": 20,
+        "nas_route": 19,
+        "reset": 1,
+        "map": 8
+      },
+      "4": {
+        "prov": 0,
+        "slot": 0,
+        "dds": 10,
+        "attach": 0,
+        "coex": 19,
+        "nas_local": 20,
+        "nas_route": 19,
+        "reset": 1,
+        "map": 10
+      }
+    },
+    "reset_events": 1,
+    "core_allocated": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "core_routed": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "handshake_observed": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "control_before_ready": [],
+    "qmux_clients_observed": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "clients_while_ready": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "forwarding_seen": true,
+    "registration_samples": [],
+    "shutdown_verified": true,
+    "cellular_data_confirmed": false
+  },
+  "local": [
+    "D96j local phase=0 ready=0 in_reset=0 bootstage=2 servers=0 clients=0 ctl_reqs=0 local_handled=0 dropped=0 qmux1_tx=0 qmux1_rx=0 qmux2_tx=0 qmux2_rx=0",
+    "D96j local phase=1 ready=1 in_reset=0 bootstage=2 servers=55 clients=71 ctl_reqs=161 local_handled=53 dropped=0 qmux1_tx=617 qmux1_rx=373 qmux2_tx=50 qmux2_rx=44",
+    "D96j local phase=2 ready=1 in_reset=0 bootstage=2 servers=55 clients=70 ctl_reqs=162 local_handled=53 dropped=0 qmux1_tx=625 qmux1_rx=379 qmux2_tx=50 qmux2_rx=45",
+    "D96j local phase=3 ready=1 in_reset=0 bootstage=2 servers=55 clients=70 ctl_reqs=236 local_handled=84 dropped=0 qmux1_tx=959 qmux1_rx=600 qmux2_tx=74 qmux2_rx=66",
+    "D96j local phase=4 ready=1 in_reset=0 bootstage=2 servers=55 clients=70 ctl_reqs=236 local_handled=84 dropped=0 qmux1_tx=964 qmux1_rx=606 qmux2_tx=74 qmux2_rx=66"
+  ],
+  "modes": [
+    "passive DMS op_mode 5(SHUTTING_DOWN) -> 0(ONLINE) (+2669 ms)",
+    "passive DMS op_mode 0(ONLINE) -> 4(RESETTING) (+28762 ms)",
+    "passive DMS op_mode 4(RESETTING) -> 0(ONLINE) (+40838 ms)",
+    "passive DMS op_mode 0(ONLINE) -> 1(LOW_POWER) (+60811 ms)"
+  ],
+  "tx": 555,
+  "rx": 672
+}

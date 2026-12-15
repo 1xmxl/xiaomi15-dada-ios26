@@ -1,0 +1,218 @@
+--- a/userland/userland/src/init.c
++++ b/userland/userland/src/init.c
+@@ -138,6 +138,7 @@
+  */
+ #ifndef EINVAL
+ #define EINVAL 22
++#define EINTR 4
+ #define EEXIST 17
+ #endif
+ /*
+@@ -926,13 +927,147 @@
+ 	return (ssize_t)got;
+ }
+ 
++/* Apply one complete record from the writable volume template. */
++static int
++apply_var_record(char *line, int *dirs, int *files)
++{
++	char *f[7];
++	int ok, count = split_tabs(line, f, 7);
++	const char *path;
++
++	if (count == 5 && strcmp(f[0], "d") == 0) {
++		int mode = (int)parse_number(f[1], 8);
++
++		path = f[4];
++		ok = (mkdir(path, mode) == 0 || errno == EEXIST) && chmod(path, mode) == 0 &&
++		    chown(path, (int)parse_number(f[2], 10), (int)parse_number(f[3], 10)) == 0;
++		*dirs += ok;
++	} else if (count == 3 && strcmp(f[0], "l") == 0) {
++		path = f[2];
++		ok = symlink(f[1], path) == 0;
++		if (!ok && errno == EEXIST) {
++			char existing[1024];
++			ssize_t length = readlink(path, existing, sizeof(existing));
++
++			ok = length >= 0 && (size_t)length == strlen(f[1]) &&
++			    memcmp(existing, f[1], (size_t)length) == 0;
++			if (!ok && length >= 0) {
++				errno = EEXIST;
++			}
++		}
++	} else if (count == 6 && strcmp(f[0], "f") == 0) {
++		path = f[4];
++		ok = copy_file(join(base, "", f[5]), path, (int)parse_number(f[1], 8),
++		    (int)parse_number(f[2], 10), (int)parse_number(f[3], 10));
++		*files += ok;
++	} else {
++		printf("  malformed writable volume record\n");
++		return 0;
++	}
++	if (!ok) {
++		printf("  %s: %s\n", path, strerror(errno));
++	}
++	return ok;
++}
++
++/* The iOS 26 template exceeds a MiB. Only the current record needs buffering. */
++static int
++load_var_skeleton(const char *path, int *dirs, int *files)
++{
++	char block[4096], line[4096];
++	int fd = open(path, O_RDONLY, 0), ok = 1, oversized = 0;
++	size_t used = 0;
++
++	if (fd < 0) {
++		printf("  %s: %s\n", path, strerror(errno));
++		return 0;
++	}
++	for (;;) {
++		ssize_t n = read(fd, block, sizeof(block));
++
++		if (n < 0 && errno == EINTR) {
++			continue;
++		}
++		if (n < 0) {
++			printf("  error reading writable volume template: %s\n", strerror(errno));
++			ok = 0;
++			break;
++		}
++		if (n == 0) {
++			if (used && !oversized) {
++				line[used] = 0;
++				ok &= apply_var_record(line, dirs, files);
++			}
++			break;
++		}
++		for (ssize_t i = 0; i < n; i++) {
++			if (block[i] == '\n') {
++				if (used && !oversized) {
++					line[used] = 0;
++					ok &= apply_var_record(line, dirs, files);
++				}
++				used = 0;
++				oversized = 0;
++			} else if (used < sizeof(line) - 1) {
++				line[used++] = block[i];
++			} else if (!oversized) {
++				printf("  oversized writable volume record\n");
++				oversized = 1;
++				ok = 0;
++			}
++		}
++	}
++	close(fd);
++	return ok;
++}
++
++/* logd's template can omit the directories it creates on a regular installation. */
++static int
++prepare_log_directories(void)
++{
++	static const char *const directories[] = {
++		"/private/var/db/diagnostics",
++		"/private/var/db/diagnostics/timesync",
++		"/private/var/db/uuidtext",
++	};
++	int ok = 1;
++
++	for (unsigned i = 0; i < sizeof(directories) / sizeof(directories[0]); i++) {
++		const char *directory = directories[i];
++		const char *marker;
++		struct stat st;
++		int fd;
++
++		if (mkdir(directory, 0751) == 0) {
++			if (chown(directory, 272, 272) != 0 || chmod(directory, 0751) != 0) {
++				printf("  %s: %s\n", directory, strerror(errno));
++				ok = 0;
++				continue;
++			}
++		} else if (errno != EEXIST || lstat(directory, &st) != 0 ||
++		    (st.st_mode & S_IFMT) != S_IFDIR) {
++			printf("  cannot prepare log directory %s\n", directory);
++			ok = 0;
++			continue;
++		}
++		/* These directories are new, so logd has no older data to migrate. */
++		marker = join(directory, "/", ".migrated");
++		fd = open(marker, O_WRONLY | O_CREAT, 0644);
++		if (fd < 0 || chown(marker, 272, 272) != 0) {
++			printf("  %s: %s\n", marker, strerror(errno));
++			ok = 0;
++		}
++		if (fd >= 0) {
++			close(fd);
++		}
++	}
++	return ok;
++}
++
+ static void
+ mount_writable(void)
+ {
+-	static char skeleton[16384];
+-	static const char *const markers[] = { "/private/var/db/diagnostics/.migrated",
+-		                               "/private/var/db/diagnostics/timesync/.migrated", "/private/var/db/uuidtext/.migrated" };
+-	int ok, fd, made = 0, files = 0;
++	int ok, made = 0, files = 0;
+ 	const char *jb;
+ 	struct stat st;
+ 
+@@ -943,50 +1078,11 @@
+ 	}
+ 	check(ok, "mount a memory filesystem on /private/var");
+ 
+-	/* the directories of the data volume, as listed in the template that ships with iOS (ios165/mkvarskel.py) */
+-	read_whole(in_image("/etc/var.skel"), skeleton, sizeof(skeleton));
+-	for (char *line = skeleton; ok && *line;) {
+-		char *end = strchr(line, '\n'), *f[6];
+-		int count;
+-
+-		if (end) {
+-			*end = 0;
+-		}
+-		count = split_tabs(line, f, 6);
+-		if (count == 5 && f[0][0] == 'd') {
+-			int mode = (int)parse_number(f[1], 8);
+-
+-			/* (one that is there already is not a failure: a template with a directory twice once
+-			 * stopped every line after it, and none of the files of ours were made) */
+-			ok = (mkdir(f[4], mode) == 0 || errno == EEXIST) && chmod(f[4], mode) == 0 &&
+-			    chown(f[4], (int)parse_number(f[2], 10), (int)parse_number(f[3], 10)) == 0;
+-			if (!ok) {
+-				printf("  %s: %s\n", f[4], strerror(errno));
+-			}
+-			made++;
+-		} else if (count == 3 && f[0][0] == 'l') {
+-			symlink(f[1], f[2]);
+-		} else if (count == 6 && f[0][0] == 'f') {
+-			/* a file of ours to start with (build.sh: the var/ directory): mode, owner, group, path, source in the image */
+-			if (!copy_file(in_image(f[5]), f[4], (int)parse_number(f[1], 8), (int)parse_number(f[2], 10),
+-			    (int)parse_number(f[3], 10))) {
+-				printf("  %s: %s\n", f[4], strerror(errno));
+-			}
+-			files++;
+-		}
+-		if (!end) {
+-			break;
+-		}
+-		line = end + 1;
+-	}
+-	/*
+-	 * logd takes a log directory without this marker for one left by an
+-	 * older system, to be converted by logd_helper; these are brand new.
+-	 */
+-	for (unsigned i = 0; ok && i < sizeof(markers) / sizeof(markers[0]); i++) {
+-		fd = open(markers[i], O_WRONLY | O_CREAT, 0644);
+-		ok = fd >= 0 && chown(markers[i], 272, 272) == 0;
+-		close(fd);
++	if (ok) {
++		ok = load_var_skeleton(in_image("/etc/var.skel"), &made, &files);
++	}
++	if (ok) {
++		ok = prepare_log_directories();
+ 	}
+ 	printf("  %d directories, %d files\n", made, files);
+ 	check(ok && made > 50, "create the directories of the data volume");

@@ -1,0 +1,4402 @@
+{
+ "gssd_mach.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lockd_mach.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kextd_mach.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "KUNCUserNotifications.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_stackshot.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "testpoints.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_test_stackshot.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdp_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdp_udp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdp_core.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "user_core.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "out_buffer.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "out_disk.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "out_lz4.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "out_net.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "out_progress_notify.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "out_shmem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "out_zlib.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "out_memory_backing_aware_buffer.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "processor_core.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdp_serial.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_entry.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_eventlink.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_hash.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_importance.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_kmsg.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_mqueue.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_notify.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_object.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_policy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_port.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_pset.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_right.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_space.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_service_port.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_voucher.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_debug.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_kernelrpc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_msg.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_port.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "affinity.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ast.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "backtrace.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "btlog.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "build_config.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "clock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "clock_oldops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "coalition.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "compact_id.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "core_analytics.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "counter_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "debug.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ext_paniclog.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "energy_perf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exception.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exception_policy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_aoe.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_boot.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_conclave.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_driverkit.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_frame_mint.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_inspection.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_log.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_memory.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_panic.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_resource.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_sensor.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_shared_memory.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_storage.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_tests.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_upcalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exclaves_xnuproxy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "extmod_statistics.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "host.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "host_notify.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_clock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_host.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_kobject.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_mig.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_misc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipc_tt.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kalloc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_apfs_reflock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ktrace_background_notify.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ledger.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lock_group.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lock_mtx.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lock_ptr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lock_rw_old.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lock_rw.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lock_ticket.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "locks.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "machine.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mk_sp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mk_timer.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mpsc_ring.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mpsc_queue.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "page_decrypt.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "printf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "priority.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "processor.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "recount.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "restartable.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sched_average.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sched_amp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sched_amp_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sched_clutch.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sched_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sched_dualq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sched_rt.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sfi.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "smr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "stack.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "startup.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "static_if_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sync_sema.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "syscall_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "syscall_sw.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sysdiagnose.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "task.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "task_policy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "task_ref.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "test_lock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "test_mpsc_queue.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "thread.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "thread_act.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "thread_call.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "thread_group.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "thread_policy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "thread_test_context.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "timeout.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "timer.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "timer_call.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "turnstile.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ux_handler.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "waitq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "work_interval.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "workload_config.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "zalloc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "zalloc_bounds.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bsd_kern.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "remote_time.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "memset_s.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "task_ident.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "socd_client.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "clock_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "clock_reply_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exc_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "exc_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_eventlink_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "host_priv_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ktrace_background_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_exc_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_exc_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_host_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_notify_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_port_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_vm_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_voucher_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "memory_entry_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "resource_notify_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "restartable_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "audit_triggers_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "task_access_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corpse.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_cdata.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_parameter_validation_kern.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bcopy_test.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "telemetry_notification_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bank.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "atm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "coalition_notification_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sysdiagnose_notification_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_nspace_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "iocompressionstats_notification_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "memory_error_notification_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "doubleagent_mig_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "processor_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "processor_set_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "task_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "thread_act_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm32_map_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_test_upcall_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "analytics.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_sanitize_telemetry.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bsd_vm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_compressor.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_compressor_pager.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_compressor_backing_store.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_compressor_algorithms.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lz4.o": [
+  "+pan +lse +rcpc +ssbs -O2 -O3",
+  false
+ ],
+ "vm_phantom_cache.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "device_vm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "memory_object.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_debug.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_fault.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_kern.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_map.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_map_store.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_memory_entry.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_memtag.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_object.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_pageout.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_pmap.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_purgeable.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_reclaim.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_resident.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_mteinfo.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_shared_region.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_shared_region_pager.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_dyld_pager.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_swapfile_pager.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_upl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm32_user.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_sanitize.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  true
+ ],
+ "vm_sanitize_error_compat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  true
+ ],
+ "vm_entry_lock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_stackshot_utils.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_map_lock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_test_utils.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "iokit_rpc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "device_server.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "device_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kext_alloc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kmod.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "subrs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kperf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "action.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "callstack.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pet.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "thread_samplers.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "task_samplers.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "meminfo.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kptimer.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdebug_trigger.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lazy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpc_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "serial_general.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "serial_console.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "video_scroll.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "video_console.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "telemetry.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "trap_telemetry.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bootprofile.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cc_clear.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cc_cmp_safe.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cc_abort.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cc_try_abort.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cc_dit.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cccbc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccdrbg.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccdrbg_nisthmac.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccdigest_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccdigest_update.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccgcm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccmode_gcm_gf_mult.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccmode_gcm_mult_h.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cchkdf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cchmac.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cchmac_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cchmac_update.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cchmac_final.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccdigest_final_64be.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha256_di.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha256_initial_state.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha256_K.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha256_ltc_compress.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha256_ltc_di.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha512_di.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha512_initial_state.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha512_K.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha512_ltc_compress.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ccsha512_ltc_di.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "prng_random.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "entropy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mc_digests.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mc_provider.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mc_aes.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_apple_protect.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pmap_cs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pmap_data.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pmap_iommu.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pmap_misc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pmap_ppl_interface.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bsd_arm64.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "machdep_call.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "WKdmDecompress_16k.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "WKdmCompress_16k.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "WKdmDecompress_4k.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "WKdmCompress_4k.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "WKdmData.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "lz4_decode_arm64.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "lz4_encode_arm64.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "bcopy.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "bzero.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "caches.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "copyio.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cpu.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cpu_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "data.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "dbgwrap.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "arm_timer.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "arm_vm_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "arm64_hypercall.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "io_map.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "loose_ends.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "locks_arm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "locore.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "iofilter_asm.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "iofilter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "gxf_exceptions.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "lowmem_vectors.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sleh.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "start.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "pinst.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "cswitch.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "machine_routines_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "machine_routines.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "machine_routines_asm.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "machine_task.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "machine_routines_apple.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pal_routines.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "preemption_disable.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "memcmp_zero.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "strnlen.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "strncmp.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "model_dep.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pcb.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "rtclock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "status.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "status_shared.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "commpage.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdp_machdep.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdp_vm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "alternate_debugger.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "alternate_debugger_asm.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "machine_remote_time.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mte.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_mte_compress.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sme.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "static_if.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sha256_compress_arm64.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "x86_64_compat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "counter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_kernelsupport.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "generic_arm64_support.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "loader_return.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "user_exception_trace.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "gic_v3_irq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_prof.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ecc_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ecc_logging.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "memory_error_logging.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nfs_syscalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "netboot.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "randomdev.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "memdev.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "munge.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "unix_startup.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_virtio_input.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_goodix.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_touch.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_gauge.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_amp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_audio.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_camera.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_wifi.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_btsk.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_wlan.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_cputop.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_mhi_boot.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_buttons.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_battery.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_ufshc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_net.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_virtio_net.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_apple80211.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_cpufreq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_adreno.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_audio.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_virtio_sound.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_speaker.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_guard.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_haptic.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_torch.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_camera.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_mic.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_wifi.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_virtio_blk.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_sparse.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_sound.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_qmi.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_wlfw.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_lx.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_sta.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_apfs_check.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "crc32.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "random.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "scanc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "strsep.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bcd.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "memchr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "url_encode.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_attrlist.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_bio.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_cache.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_cluster.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_conf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_fslog.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_io_compression_stats.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_lookup.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_syscalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_support.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_utfconv.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_unicode.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_vnops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_xattr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vnode_if.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_vfs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_fsevents.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_cprotect.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "doc_tombstone.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_disk_conditioner.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_exclave_fs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vfs_exclave_fs_helper.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dead_vnops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "devfs_fdesc_support.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fifo_vnops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "spec_vnops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "devfs_tree.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "devfs_vnops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "devfs_vfsops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mockfs_fsnode.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mockfs_vfsops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mockfs_vnops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apfs_deflate.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apfs_zbitmap.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apfs_lib.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apfs_write.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apfs_store.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apfs_vfsops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apfs_vnops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ramfs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "routefs_ops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "decmpfs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "net_stubs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bpf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bpf_filter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_bridge.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dlil.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dlil_ctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dlil_input.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dlil_output.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dlil_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dlil_sysctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ether_if_module.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ether_inet_pr_module.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ether_inet6_pr_module.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_loop.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_mib.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_fake.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_headless.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_redirect.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "multicast_list.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ndrv.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "radix.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "raw_cb.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "raw_usrreq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "route.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "rtsock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "netsrc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ntstat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "net_perf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_ports_used.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_low_power_mode.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_interface.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_protocol.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_interfacefilter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "net_str_id.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_utun.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_ipsec.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "necp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "necp_client.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "network_agent.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bloom_filter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "trie_utility.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_pflog.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nat464_utils.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pf_if.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pf_ioctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pf_norm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pf_osfp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pf_pbuf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pf_ruleset.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pf_table.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "iptap.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pktap.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "droptap.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "if_llreach.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flowhash.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "siphash.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flowadv.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "content_filter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "content_filter_crypto.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "packet_mangler.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nwk_wq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skmem_sysctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "restricted_in_port.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kctl_test.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "net_thread_marks.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "classq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "classq_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "classq_util.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "classq_fq_codel.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pktsched.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pktsched_fq_codel.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pktsched_netem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pktsched_ops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_aop.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cpu_in_cksum_gen.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_cksum.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "igmp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dhcp_options.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_arp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_mcast.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_pcb.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_pcblist.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_proto.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_rmx.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_stat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in_tclass.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip_dummynet.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip_icmp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip_id.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip_input.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip_output.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "inp_log.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "raw_ip.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_cache.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_input.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_output.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_sack.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_timer.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_usrreq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_cc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_newreno.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_cubic.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_prague.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_pacing.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cbrtf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_ledbat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_rledbat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_rack.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_syncookie.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_log.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_sysctls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tcp_ccdbg.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "udp_log.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "udp_usrreq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip_ecn.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip_encap.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_ipfilter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_divert.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mp_proto.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mp_pcb.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mptcp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mptcp_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mptcp_usrreq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mptcp_opt.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mptcp_timer.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ah_core.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ah_input.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ah_output.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "esp_core.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "esp_input.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "esp_output.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "esp_rijndael.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "esp_chachapoly.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipsec.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ipsec_pwr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dest6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "frag6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "icmp6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6_cga.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6_cksum.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip6_forward.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6_ifattach.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip6_input.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip6_output.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6_src.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6_mcast.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6_pcb.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6_proto.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "in6_rmx.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mld6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nd6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nd6_nbr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nd6_prproxy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nd6_rtr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nd6_rti.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nd6_send.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "raw_ip6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "route6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "scope6.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "udp6_output.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "udp6_usrreq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ip6_id.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "key.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "key_debug.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "keysock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "keydb.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "multi_layer_pkt_log.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "entropy_sysctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "audit_session.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "audit_syscalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pthread_shims.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pthread_kext_static.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pthread_priority.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pthread_workqueue.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bsd_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "init_sysent.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdebug_common.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdebug_triage.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kdebug.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_acct.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_aio.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_authorization.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_backtrace.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_clock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_core.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_credential.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_crossarch.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_cs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_debug.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_symfile.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_descrip.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_guarded.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_minimac.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_event.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_control.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_exec.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_exit.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_ktrace.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_lockf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_fork.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_malloc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_mman.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_persona.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_physio.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_priv.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_proc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_prot.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_resource.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_shutdown.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_sig.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_synch.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_sysctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_newsysctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_memorystatus.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_memorystatus_freeze.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_memorystatus_notify.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_memorystatus_policy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_mib.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_mbuf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_sfi.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_time.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_trustcache.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_codesigning.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "txm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ppl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "xnu.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_xxx.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lockdown_mode.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_process.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mem_acct.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "stackshot.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "subr_log.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "subr_log_stream.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "subr_prf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "subr_sbuf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "subr_xxx.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "counter_test.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_ecc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_eventlink.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_generic.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_pipe.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_record_event.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_sched.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_socket.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_domain.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_coalition.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_persona.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_ulock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_work_interval.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "syscalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tty.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tty_compat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tty_conf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tty_dev.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tty_ptmx.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tty_pty.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tty_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tty_tty.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ubc_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uipc_domain.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uipc_mbuf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uipc_mbuf2.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uipc_proto.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uipc_socket.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uipc_socket2.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uipc_syscalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uipc_usrreq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vsock_domain.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sysv_ipc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sysv_shm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sysv_sem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sysv_msg.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_fat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mach_loader.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "posix_sem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "posix_shm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "qsort.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_socket.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kpi_socketfilter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "proc_info.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "process_policy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_overrides.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "socket_info.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "subr_eventhandler.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_reason.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sys_recount.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "tracker.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "socket_flows.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hvg_sysctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vnode_pager.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_unix.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dp_backing_file.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_compressor_backing_file.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_ecc.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_ntptime.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ux_exception.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "param.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ioconf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "imageboot.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kperfbsd.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "proc_uuid_policy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "profile_runtime_data.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bind_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bind_vfsops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bind_vnops.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "vm_parameter_validation_kern_bsd.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skywalk_stubs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "netns.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "protons.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flowidns.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skywalk.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skywalk_proc_info.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skywalk_sysctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "channel.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "channel_kern.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "channel_ring.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_channel_event.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "channel_syscalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cuckoo_hashtable.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cuckoo_hashtable_test.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "net_filter_event.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skmem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skmem_arena.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skmem_cache.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skmem_region.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skmem_slab.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "skmem_test.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_adapter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_ioctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_kern.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_mbq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_pktq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_syscalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_traffic_rule.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_traffic_rule_inet.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nexus_traffic_rule_eth.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_flowswitch.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_vp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_dp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_ip.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_ip_frag.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_cellular.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_ethernet.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_flow.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_netagent.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_classq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "fsw_qos.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_classifier.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_entry.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_manager.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_namespace.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_owner.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_route.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_stats.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_track.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "flow_agg.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_compat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_host.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_mit.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_netagent.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_filter.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_filter_compat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_filter_native.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_filter_vp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_flow.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_vp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_util.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_poll.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_gso.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_netif_llink.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_user_pipe.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_kernel_pipe.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nx_kpipe_loopback.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "packet_copy.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "packet_kern.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pbufpool.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pbufpool_kern.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cpu_copy_in_cksum_gen.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "conf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cons.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "km.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kern_machdep.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "stubs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "systemcalls.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sysctl.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "unix_signal.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cpu_in_cksum.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "cpu_copy_in_cksum.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "cpu_memcmp_mask.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "bsd_stubs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSAtomicOperations.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSSpinLock.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSDebug.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSMetaClass.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSObject.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSArray.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSBoolean.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSCollection.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSCollectionIterator.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSData.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSDictionary.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSIterator.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSKext.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSNumber.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSOrderedSet.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSRuntime.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSRuntimeSupport.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSSerialize.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSSet.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSString.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSSymbol.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSUnserialize.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSUnserializeXML.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSSerializeBinary.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSValueObject.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "priority_queue.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "coreanalytics_shim.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSKextLib.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mkext.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSKextVersion.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "inet_aton.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "inet_ntoa.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "inet_ntop.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "inet_pton.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "scanf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uuid.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "log.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "log_encode.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "log_mem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "log_queue.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "object.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "internal.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "refcnt.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "system_event_log.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kernel_mach_header.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "adler32.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "compress.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "z_crc32.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "deflate.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "infback.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "inffast.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "inflate.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "inftrees.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "trees.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "uncompr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "zutil.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "register_crypto.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_sha2.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_sha1.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_md5.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_des.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_aes.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_aesxts.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_rand.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_rsa.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "corecrypto_chacha20poly1305.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "coretrust.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apple_encrypted_archive.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "interface.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "dlxk.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "amfi.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "miniamfi.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "miniamfi_entitlements.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "stack_protector.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ptrauth_utils.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "runtime.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "libclosuredata.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "compression.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSObject.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "OSAction.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOService.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOExtensiblePaniclog.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOUserClient.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOMemoryDescriptor.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOBufferMemoryDescriptor.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOMemoryMap.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODispatchSource.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODispatchQueue.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOInterruptDispatchSource.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODataQueueDispatchSource.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOServiceNotificationDispatchSource.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOServiceStateNotificationDispatchSource.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOEventLink.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOWorkGroup.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOUserServer.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODMACommand.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOLib.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOLocks.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOConditionLock.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOStartIOKit.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODeviceTreeSupport.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IORegistryEntry.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOService.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOServicePM.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPMinformee.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPMinformeeList.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPMPowerStateQueue.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOCatalogue.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPMPowerSource.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPMPowerSourceList.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPMGR.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPolledInterface.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOWorkLoop.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOEventSource.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOInterruptEventSource.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOCommandGate.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOCommand.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOCommandPool.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOCommandQueue.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODMAEventSource.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOFilterInterruptEventSource.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOTimerEventSource.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOBufferMemoryDescriptor.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODMACommand.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODeviceMemory.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOInterleavedMemoryDescriptor.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOMapper.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOMemoryCursor.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOMemoryDescriptor.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOMultiMemoryDescriptor.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IORangeAllocator.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOSubMemoryDescriptor.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOGuardPageMemoryDescriptor.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPlatformExpert.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "GenericARMPE.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "RedwoodWLAN.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "RedwoodBT.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "RedwoodBattery.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "MiniAppleKeyStore.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "MiniIONetworkStack.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPlatformIO.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOCPU.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPlatformActions.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IONVRAM.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOExtensiblePaniclog.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODMAController.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOInterruptController.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "PassthruInterruptController.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOUserClient.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOKitDebug.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IODataQueue.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOSharedDataQueue.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOCircularDataQueue.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "Tests.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "TestIOMemoryDescriptor.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "TestIOConnectMapMemoryPortLeak45265408.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "TestIODeviceMemoryRosetta.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "TestIOUserClient2022Entitlements.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "TestIOServiceUserNotification.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "TestIODataQueues.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "TestDextRematch.iig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "TestDextRematchKernel.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOStatistics.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOInterruptAccounting.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOReporter.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOSimpleReporter.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOStateReporter.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOHistogramReporter.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOReportLegend.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IORTC.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOStringFuncs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOUserServer.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOProviderPropertyMerger.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "KernelConfigTables.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOKitBSDInit.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "DINetBootHook.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "RootDomainUserClient.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPowerConnection.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOWatchDogTimer.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPerfControl.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOWorkloadConfig.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOSkywalkSupport.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "Exclaves.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IONVRAMController.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "IOPMrootDomain.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "AppleARMSMP.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "device_tree.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bootargs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pe_gen.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "kcformat.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pe_bootargs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pe_consistent_debug.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pe_fiq.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pe_identify_machine.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pe_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pe_kprintf.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pe_serial.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hwtrace.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "apt_msg.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "bootstrap.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_audit.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_base.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_data.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_label.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_necp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_process.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_vfs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_vfs_subr.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_skywalk.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_system.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_sysv_sem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_sysv_shm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_sysv_msg.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_posix_sem.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_posix_shm.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_socket.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_pipe.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_iokit.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_file.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_priv.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_pty.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_kext.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "mac_mach.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "ubsan_minimal.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lastkerneldataconst.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "lastkernelconstructor.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "nonlto.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "version.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "caches_asm.o": [
+  "+pan +lse +rcpc +ssbs",
+  false
+ ],
+ "machine_cpuid.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "cpuid.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "port85-redwood_adsp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "port85-redwood_image.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "port85-redwood_input.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_cpu_idle.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_gpu.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "sched_prim.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "pmap.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "arm_init.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "MiniIOSurface.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "psci_smp.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "redwood_ufs.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "hakios_dada_cpu.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "RedwoodGPU.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "port85-MiniIOMobileFramebuffer.cpo": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ],
+ "port85-hakios_dada_dpu.o": [
+  "+pan +lse +rcpc +ssbs -O2",
+  false
+ ]
+}

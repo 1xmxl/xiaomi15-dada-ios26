@@ -1,0 +1,110 @@
+--- a/iokit/Kernel/RedwoodGPU.cpp
++++ b/iokit/Kernel/RedwoodGPU.cpp
+@@ -254,4 +254,6 @@
+ 	uint32_t submissions, commands, buffers, surfaces, waits, over;
+ 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
++	uint64_t keptExtraBytes;
++	uint32_t keptLarger;
+ 	uint64_t making;                        /* ... and the time it took to make the others */
+ } gGPUStat;
+@@ -581,4 +583,5 @@
+ 	uint64_t                        size;
+ 	uint32_t                        flags;
++	uint64_t requestedSize;  /* 0 when the backing size equals the requested size */
+ 	uint32_t                        seed;           /* the surface's when it was last pushed out of the cache, */
+ 	uint64_t                        pushed;         /* ... and when that was */
+@@ -627,4 +630,5 @@
+ #define GPU_KEPT_SECONDS        60              /* a buffer not asked for again in so long is let go */
+ #define GPU_KEEP_FROM           (256u << 10)    /* bytes: smaller ones are not worth it */
++static TUNABLE(uint32_t, gGPUKeptBestFit, "gpu_kept_best_fit", 0);
+ static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
+ 
+@@ -975,9 +979,10 @@
+ 		return kIOReturnBadArgument;
+ 	}
+-	/* one kept of this size and kind, if there is one (the one kept last: likeliest still in the caches' way) */
++	/* Prefer exact size, then the smallest larger idle buffer of the same kind in this client. */
+ 	IOLockLock(gGPULock);
+ 	struct gpu_kept * found = NULL;
+ 	uint64_t old;
+ 
++	const uint64_t extraLimit = gGPUKeptBestFit && !fYields ? size / 4 : 0;
+ 	nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
+ 	for (uint32_t i = 0; i < GPU_KEPT; i++) {
+@@ -988,5 +993,7 @@
+ 		}
+ 
+-		if (k->memory != NULL && k->size == size && k->flags == request->flags && (found == NULL || k->since > found->since)) {
++		if (k->memory != NULL && k->flags == request->flags &&
++		    k->size >= size && k->size - size <= extraLimit &&
++		    (found == NULL || k->size < found->size || (k->size == found->size && k->since > found->since))) {
+ 			found = k;
+ 		}
+@@ -1002,11 +1009,16 @@
+ 			b->address = found->address;
+ 			b->size = found->size;
++			if (b->size > size) {
++				b->requestedSize = size;
++				gGPUStat.keptLarger++;
++				gGPUStat.keptExtraBytes += b->size - size;
++			}
+ 			b->flags = found->flags;
+ 			fNextBuffer = h + 1;
+ 			fBufferCount++;
+-			fBufferBytes += size;
++			fBufferBytes += b->size;
+ 			request->handle = h + 1;
+ 			found->memory = NULL;
+-			fKeptBytes -= size;
++			fKeptBytes -= b->size;
+ 			gGPUStat.given_again++;
+ 			IOLockUnlock(gGPULock);
+@@ -1463,5 +1475,5 @@
+ 		}
+ 		if (b == NULL || cmds[i].nr_relocs != 0 || (cmds[i].size & 3) || (cmds[i].submit_offset & 3) ||
+-		    (uint64_t) cmds[i].submit_offset + cmds[i].size > b->size) {
++		    (uint64_t) cmds[i].submit_offset + cmds[i].size > (b->requestedSize ? b->requestedSize : b->size)) {
+ 			IOLog("RedwoodGPU: command buffer %u of a submission: buffer %u, offset %u, %u bytes, %u relocations: not taken\n",
+ 			    i, cmds[i].submit_idx, cmds[i].submit_offset, cmds[i].size, cmds[i].nr_relocs);
+@@ -1561,4 +1573,8 @@
+ 		IOLog("RedwoodGPU: buffers: %u made in %llu us each, %u kept ones given again (%llu MB kept)\n", gGPUStat.made,
+ 		    gGPUStat.made ? making / NSEC_PER_USEC / gGPUStat.made : 0, gGPUStat.given_again, fKeptBytes >> 20);
++		if (gGPUStat.keptLarger != 0) {
++			IOLog("RedwoodGPU: kept-best-fit count=%u extra_bytes=%llu\n",
++			    gGPUStat.keptLarger, gGPUStat.keptExtraBytes);
++		}
+ 		IOLog("RedwoodGPU: %u submissions in %llu ms: %u command buffers and %u buffers named, %llu KB out of the cache "
+ 		    "in %llu us a submission; the GPU worked %llu us on each of %u (%u under 0.1 ms, %u under 0.25, %u under 0.5, "
+@@ -1644,17 +1660,27 @@
+ {
+ 	struct gpu_buffer * b;
+-	IOReturn ret = kIOReturnBadArgument;
+ 
+ 	IOLockLock(gGPULock);
+ 	b = buffer(type);
+ 	if (b != NULL) {
+-		b->memory->retain();
++		IOMemoryDescriptor *backing = b->memory;
++		const uint64_t requestedSize = b->requestedSize;
++		backing->retain();
+ 		b->seen = true;
+-		*memory = b->memory;
++		IOLockUnlock(gGPULock);
++		if (requestedSize != 0) {
++			*memory = IOSubMemoryDescriptor::withSubRange(backing, 0, requestedSize, kIODirectionInOut);
++			backing->release();
++			if (*memory == NULL) {
++				return kIOReturnNoMemory;
++			}
++		} else {
++			*memory = backing;
++		}
+ 		*options = 0;
+-		ret = kIOReturnSuccess;
++		return kIOReturnSuccess;
+ 	}
+ 	IOLockUnlock(gGPULock);
+-	return ret;
++	return kIOReturnBadArgument;
+ }
+ 

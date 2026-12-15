@@ -1,0 +1,50 @@
+--- a/MiniIOMobileFramebuffer.cpp
++++ b/MiniIOMobileFramebuffer.cpp
+@@ -49,6 +49,8 @@
+ uint8_t * hakios_dada_scanout_buffer(uint32_t bytes);
+ bool hakios_dada_scanout_show(uint32_t stride, uint32_t w, uint32_t h);
+ bool hakios_dada_scanout_panel(void);
++bool hakios_dada_scanout_hold_panel(void);
++void hakios_dada_scanout_cancel_panel(void);
+ void hakios_dada_scanout_end(uint8_t * fb, uint32_t row_bytes);
+ bool hakios_dada_scanout_present_slot(int slot, uint32_t stride, uint32_t w, uint32_t h);
+ bool hakios_dada_scanout_wait_latch(uint32_t limit_us);
+@@ -574,6 +576,7 @@
+ 
+ public:
+ 	IOLock *        fLock;
++	uint32_t        fPanelBusy;
+ 	uint8_t *       fBase;                  /* the boot framebuffer: the panel */
+ 	uint32_t        fPanelWidth, fPanelHeight, fRowBytes;
+ 	uint32_t        fWidth, fHeight;        /* the display as user space sees it */
+@@ -929,6 +932,7 @@
+ 		thread_set_thread_name(thread, "frames to the panel: a helper");
+ 		thread_deallocate(thread);
+ 	}
++	fPanelBusy = 0u;
+ 	fBase = (uint8_t *) vinfo.v_baseaddr;
+ 	fPanelWidth = vinfo.v_width;
+ 	fPanelHeight = vinfo.v_height;
+@@ -2459,6 +2463,14 @@
+ 			IOLockUnlock(fLock);
+ 			return;
+ 		}
++		if (fScan && !hakios_dada_scanout_hold_panel()) {
++			/* Never compose over a live IOSurface. Single-plane mode normally submits a full frame. */
++			if (++fPanelBusy == 1u || (fPanelBusy & 127u) == 0u)
++				IOLog("D93 panel_busy=%u keeping previous frame\n", fPanelBusy);
++			fStatLost++;
++			IOLockUnlock(fLock);
++			return;
++		}
+ 		if (fScan && fb_log_cpu_copy_w29(fScanCopied++, gFBTrace)) {
+ 			IOLog("MiniIOMobileFramebuffer: swap %u is copied by the CPU (surfaces %u %u %u %u)\n",
+ 			    swapWord(swap, SWAP_ID), ids[0], ids[1], ids[2], ids[3]);
+@@ -2467,6 +2479,7 @@
+ 		fLayerDrawnOkMask = 0u;
+ 		for (unsigned l = 0; l < SWAP_LAYERS; ++l) if (has[l]) fLayerDrawnOkMask |= 1u << l;
+ 		if (!showLayers(swap, surfaces, set | (cleared & 1u), report, &layers, &recorded)) {
++			if (fScan) hakios_dada_scanout_cancel_panel();
+ 			IOLockUnlock(fLock);
+ 			return;
+ 		}

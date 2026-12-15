@@ -1,0 +1,10 @@
+--- a/hakios_bb_efs.h
++++ b/hakios_bb_efs.h
+@@ -61,6 +61,7 @@
+ };
+ 
+ int      hakios_bb_efs_load(void);
++int      hakios_bb_efs_check_layout(void);
+ bool     hakios_bb_efs_ready(void);
+ uint64_t hakios_bb_efs_size(enum hakios_efs_part p);
+ int      hakios_bb_efs_read(enum hakios_efs_part p, uint64_t off, void *buf, size_t len);

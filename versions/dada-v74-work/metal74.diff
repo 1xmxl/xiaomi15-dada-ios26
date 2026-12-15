@@ -1,0 +1,120 @@
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1085,6 +1085,7 @@
+ @property(nonatomic) NmbBuffer *handle;
+ @property(nonatomic) MTLResourceOptions options;
+ @property(nonatomic) void *wrapped;
++@property(nonatomic) BOOL mayHaveHostAlias;
+ @property(nonatomic,strong) id<MTLHeap> parentHeap;   // the heap that made the buffer, nil otherwise
+ @property(nonatomic) NSUInteger heapOffset;
+ // A surface import's own surface object, which the runtime buffer retains until it is freed (surfaceBuffer); nullptr otherwise.
+@@ -1266,7 +1267,7 @@
+  // RedwoodGPU imports IOSurfaces by surface ID via Turnip tu_darwin_note_surface on the remapped alias.
+  NmbBuffer *handle=nmb_buffer_new_no_copy_surface(gDevice,base,bytes,MTLResourceStorageModeShared,(uint32_t)value.identity,releaseSurface,(void *)CFRetain(surface));
+  if(!handle){if(gSurfaceNote)gSurfaceNote(0,base,bytes);CFRelease(surface);NBLOG(@"native-metal: surface import refused: %@",lastError());return nil;}
+- gSurfaceImportsMade++;buffer=[NBBuffer new];buffer.handle=handle;buffer.options=MTLResourceStorageModeShared;buffer.importedSurface=surface;
++ gSurfaceImportsMade++;buffer=[NBBuffer new];buffer.handle=handle;buffer.options=MTLResourceStorageModeShared;buffer.importedSurface=surface;buffer.mayHaveHostAlias=(value.identity==0);
+  if(key) {
+   // Associations whose import is gone are pruned whenever the table has doubled since the last pruning; a live one is never evicted.
+   if(gSurfaceImports.count>=gSurfaceImportsPruned) {
+@@ -3549,7 +3550,7 @@
+ }
+ - (void)dealloc {DetailSpan timing(17,(uintptr_t)_handle);[self disown];nmb_command_buffer_release(_handle);}
+ static const bool gCacheResourceOwners=[] {
+- const bool enabled=access("/private/var/ngpu/debug/cache-resource-owners",F_OK)==0;
++ const bool enabled=access("/private/var/ngpu/debug/cache-resource-owners",F_OK)==0 || access("/private/var/ngpu/debug/disable-resource-owner-cache",F_OK)!=0;
+  const char *name=getprogname();
+  if(name && (strcmp(name,"metal_mesh")==0 || strcmp(name,"sponza-metal")==0)) {
+   const bool indexBinding=access("/private/var/ngpu/debug/reuse-index-binding",F_OK)==0;
+@@ -3559,17 +3560,9 @@
+  return enabled;
+ }();
+ - (void)own:(id)resource {
+- if(gCacheResourceOwners && resource) {
+-  if(resource==_recentResourceOwner || resource==_priorResourceOwner)return;
+-  id held=[_resourceOwners member:resource];
+-  if(held) {
+-   if(held==resource) {
+-    _priorResourceOwner=_recentResourceOwner;
+-    _recentResourceOwner=resource;
+-   }
+-   return;
+-  }
+- }
++ // Hits are pointer-identical to objects already kept by this command.
++ // Misses use the normal set path without an extra membership lookup.
++ if(gCacheResourceOwners && resource && (resource==_recentResourceOwner || resource==_priorResourceOwner))return;
+  const NSUInteger before=_resourceOwners.count;
+  [_resourceOwners addObject:resource];
+  if(_resourceOwners.count!=before) {
+@@ -4061,6 +4054,8 @@
+     NBBuffer *hb=nil;
+     if([res isKindOfClass:[NBBuffer class]])hb=(NBBuffer *)res;
+     else if([res isKindOfClass:[NBTexture class]])hb=((NBTexture *)res).buffer;
++    // Rust only assigns host_alias to writable no-copy imports with surface_id==0.
++    if(!hb.mayHaveHostAlias)continue;
+     const auto hostHandle=hb.handle;
+     if(hostHandle) {
+      const void *aliasPtr=nullptr;uint64_t aliasLen=0;
+@@ -4897,6 +4892,7 @@
+ - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
+ @end
+ @interface NBDeviceMethods : NSObject
++- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag functions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error;
+ @end
+ static void fillBaseLimits(id device);
+ @implementation NBDeviceMethods
+@@ -5070,7 +5066,7 @@
+   NBLOG(@"native-metal: no-copy buffer refused: %@",lastError());return nil;
+  }
+  gNoCopyAll++;if(context)gNoCopyMade++;
+- NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;buffer.wrapped=pointer;
++ NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;buffer.wrapped=pointer;buffer.mayHaveHostAlias=YES;
+  return (id<MTLBuffer>)buffer;
+ }
+ - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
+@@ -5348,15 +5344,35 @@
+  NSArray<MTLFunctionStitchingGraph *> *graphs=d.functionGraphs;NSArray<id<MTLFunction>> *functions=d.functions;
+  if(!graphs.count || !functions.count){if(error)*error=nbError(@"a stitched library needs graphs and functions");return nil;}
+  NSString *dag=[(id<NBOriginalStitching>)self newDagStringWithGraphs:graphs];
++ return [self newLibraryWithDAG:dag functions:functions error:error];
++}
++// MPSCore sends this selector directly, bypassing the descriptor method.
++// The base class needs Apple's private C++ function objects. Keep NBFunction
++// and its metallib alive while building the native request-14 payload here.
++- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag functions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error {
++ if(![dag isKindOfClass:[NSString class]] || ![functions isKindOfClass:[NSArray class]] ||
++    !functions.count || functions.count>UINT32_MAX) {
++  if(error)*error=nbError(@"invalid Metal DAG or function array");
++  noteProblem(@"v74 DAG invalid input");
++  return nil;
++ }
+  if(!dag.length){if(error)*error=nbError(@"the stitching graphs have no DAG text");return nil;}
+  std::vector<uint8_t> request;
+  auto word=[&](uint32_t v){const uint8_t *b=(const uint8_t *)&v;request.insert(request.end(),b,b+4);};
+  const char *text=dag.UTF8String;
++ if(!text || strlen(text)!=[dag lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) {
++  if(error)*error=nbError(@"invalid Metal DAG text");
++  return nil;
++ }
+  word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
+  word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
+  for(id function in functions) {
+   NSData *bitcode=[function isKindOfClass:[NBFunction class]]?functionBitcode((NBFunction *)function):nil;
+-  if(!bitcode){if(error)*error=nbError([NSString stringWithFormat:@"stitched function %@ has no bitcode here",[function name]]);return nil;}
++  if(!bitcode.length || bitcode.length>UINT32_MAX) {
++   NSString *why=[NSString stringWithFormat:@"v74 DAG bitcode unavailable for %@",
++        [function isKindOfClass:[NBFunction class]]?[(NBFunction *)function name]:@"foreign function"];
++   noteProblem(why);if(error)*error=nbError(why);return nil;
++  }
+   word(0x62697463 /* 'bitc' */);word((uint32_t)bitcode.length);
+   const uint8_t *b=(const uint8_t *)bitcode.bytes;request.insert(request.end(),b,b+bitcode.length);
+  }
+@@ -5368,6 +5384,7 @@
+  NSData *metallib=codeGenRequest(14,request,&warnings,&failure);
+  if(!metallib) {
+   gStitchFailed++;
++  if(!failure)failure=@"Metal DAG compiler returned no library";
+   NBLOG(@"native-metal: stitched library: %@",[failure substringToIndex:MIN(failure.length,(NSUInteger)300)]);
+   noteProblem([@"stitched library: " stringByAppendingString:[failure substringToIndex:MIN(failure.length,(NSUInteger)120)]]);
+   if(error)*error=[NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure userInfo:@{NSLocalizedDescriptionKey:failure}];

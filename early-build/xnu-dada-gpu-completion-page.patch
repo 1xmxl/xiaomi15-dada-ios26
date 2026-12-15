@@ -1,0 +1,150 @@
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -1527,6 +1527,8 @@
+ #define CORE_SCRATCH_SIZE       0x4000u
+ #define CORE_PWRUP_ADDRESS      0x01400000u
+ #define CORE_PWRUP_SIZE         0x4000u
++#define CORE_FENCE_ADDRESS      0x01800000u
++#define CORE_FENCE_SIZE         0x1000u
+ #define GMEM_RANGE_MIN          0x4000000ull
+ #define UCHE_TRAP_BASE          0x1fffffffff000ull
+ #define RING_WORDS              (CORE_RING_SIZE / 4)
+@@ -1549,6 +1551,8 @@
+ static struct gpu_space core_space = { .name = "the 3D core", .context = 0, .control = 1u << 8 /* serve after fault */ };
+ static struct gpu_block core_ring, core_sqe, core_aqe, core_scratch, core_pwrup;
+ static bool core_space_on, core_runs, zap_loaded;
++static TUNABLE(uint32_t, gpu_fence_uncached, "dadagpu_fence_uncached", 0);
++static vm_offset_t fence_view;
+ static uint32_t ring_at;
+ /*
+  * Where ring() writes: ring 0 (core_ring, ring_at), which is the only ring there is unless boot-arg dadagpu_preempt
+@@ -1695,6 +1699,18 @@
+ 	    !block_new(&core_space, &core_pwrup, CORE_PWRUP_ADDRESS, CORE_PWRUP_SIZE, PTE_CORE)) {
+ 		return false;
+ 	}
++	/*
++	 * Use the same CPU mapping type as HFI. Only the BR fence is written to
++	 * this separate page and the CPU must never use its cached allocation
++	 * after initialization. Keep the original scratch words as a fallback.
++	 */
++	if (gpu_fence_uncached != 0) {
++		static struct gpu_block completion;
++		if (block_new(&core_space, &completion, CORE_FENCE_ADDRESS, CORE_FENCE_SIZE, PTE_CORE)) {
++			fence_view = block_uncached(&completion);
++		}
++		say("GPU completion page: %s\n", fence_view ? "uncached" : "using scratch fallback");
++	}
+ 	memcpy((void *)core_sqe.memory, sqe + 4, sqe_size - 4);         /* adreno_fw_create_bo: past the first word */
+ 	memcpy((void *)core_aqe.memory, aqe + 4, aqe_size - 4);
+ 	to_memory(core_sqe.memory, core_sqe.size);
+@@ -2236,20 +2252,33 @@
+ 	sample->ticket = 0;
+ }
+ 
++static uint32_t
++completion_address(uint32_t at)
++{
++	return (fence_view ? CORE_FENCE_ADDRESS : CORE_SCRATCH_ADDRESS) + at;
++}
++
++static uint32_t
++completion_word(uint32_t at)
++{
++	if (fence_view) {
++		uint32_t done = *(volatile uint32_t *)(fence_view + at);
++		__asm__ volatile ("dmb oshld" ::: "memory");
++		return done;
++	}
++	volatile uint32_t *word = (volatile uint32_t *)(core_scratch.memory + at);
++	to_memory((vm_offset_t)word, 4);
++	return *word;
++}
++
+ bool
+ dada_gpu_done(uint32_t which)
+ {
+-	volatile uint32_t *word = (volatile uint32_t *)(core_scratch.memory + FENCE_AT);
+-
+-	if (preempt_on) {
+-		/* the ticket's own ring's fence (its lowest bit); 0 names no submission and is done */
+-		if (which == 0) {
+-			return true;
+-		}
+-		word = (volatile uint32_t *)(core_scratch.memory + RING_FENCE_AT(which & 1));
+-	}
+-	to_memory((vm_offset_t)word, 4);
+-	uint32_t finished = *word;
++	/* The ticket's lowest bit names its ring. Zero names no submission. */
++	if (preempt_on && which == 0) {
++		return true;
++	}
++	uint32_t finished = completion_word(preempt_on ? RING_FENCE_AT(which & 1) : FENCE_AT);
+ 	if (preempt_on && gpu_latency_stride != 0) {
+ 		gpu_latency_observe(which & 1, finished, "fence");
+ 	}
+@@ -2384,7 +2413,8 @@
+ 	to_memory(core_scratch.memory, 4096);
+ 	for (uint32_t r = 0; r < RINGS; r++) {
+ 		volatile uint64_t *times = (volatile uint64_t *)(core_scratch.memory + RING_TIMES_AT(r));
+-		uint32_t done = *(volatile uint32_t *)(core_scratch.memory + RING_FENCE_AT(r));
++		uint32_t done = fence_view ? completion_word(RING_FENCE_AT(r)) :
++		    *(volatile uint32_t *)(core_scratch.memory + RING_FENCE_AT(r));
+ 
+ 		if (gpu_latency_stride != 0) {
+ 			gpu_latency_observe(r, done, "collect");
+@@ -2417,7 +2447,7 @@
+ 		return;
+ 	}
+ 	to_memory(core_scratch.memory, 4096);
+-	done = *(volatile uint32_t *)(core_scratch.memory + FENCE_AT);
++	done = fence_view ? completion_word(FENCE_AT) : *(volatile uint32_t *)(core_scratch.memory + FENCE_AT);
+ 	if (done - timed > TIMES) {
+ 		timed = done - TIMES;
+ 	}
+@@ -2569,7 +2599,7 @@
+ static bool
+ ring_idle(uint32_t r)
+ {
+-	return *ring_ats[r] == ring_rptr(r) || scratch_word(RING_FENCE_AT(r)) == last_ticket[r];
++	return *ring_ats[r] == ring_rptr(r) || completion_word(RING_FENCE_AT(r)) == last_ticket[r];
+ }
+ 
+ /* a6xx_preempt.h get_next_ring: the first ring by priority with something in it */
+@@ -3126,7 +3156,7 @@
+ 	ring(0);
+ 	ring_command(CP_EVENT_WRITE7, 4);
+ 	ring(CACHE_CLEAN | 1u << 27);
+-	ring(CORE_SCRATCH_ADDRESS + RING_FENCE_AT(r));
++	ring(completion_address(RING_FENCE_AT(r)));
+ 	ring(0);
+ 	ring(ticket);
+ 	ring_thread(THREAD_BOTH);
+@@ -3203,7 +3233,7 @@
+ 	ring_time(fence, 1);
+ 	ring_command(CP_EVENT_WRITE7, 4);
+ 	ring(CACHE_CLEAN | 1u << 27);
+-	ring(CORE_SCRATCH_ADDRESS + FENCE_AT);
++	ring(completion_address(FENCE_AT));
+ 	ring(0);
+ 	ring(fence);
+ 	ring_thread(THREAD_BOTH);
+@@ -3220,7 +3250,7 @@
+ 	uint32_t context = smmu_context(&core_space);
+ 
+ 	say("gpu: %s: submission %u is the last, done %u (bv %u); rptr %u wptr %u; status %08x int %08x\n", why, fence,
+-	    *(volatile uint32_t *)(core_scratch.memory + FENCE_AT), *(volatile uint32_t *)(core_scratch.memory + BV_FENCE_AT),
++	    completion_word(FENCE_AT), *(volatile uint32_t *)(core_scratch.memory + BV_FENCE_AT),
+ 	    G(G8_CP_RB_RPTR), ring_at, G(G8_RBBM_STATUS), G(G8_RBBM_INT_0_STATUS));
+ 	aperture(PIPE_BR);
+ 	say("gpu:   BR: fault %08x int %08x prot %08x ib1 %08x%08x rem %u\n", G(G8_CP_HW_FAULT_STATUS_PIPE),
+@@ -3235,8 +3265,8 @@
+ 		say("gpu:   rings: on %u, switch state %u (to %u), cntl %08x level %08x; ring 0 wptr %u shadow %u fence %u of %u; "
+ 		    "ring 1 wptr %u shadow %u fence %u of %u\n", cur_ring, preempt_state, next_ring,
+ 		    G(G8_CP_CONTEXT_SWITCH_CNTL), G(G8_CP_CONTEXT_SWITCH_LEVEL_STATUS), ring_at, scratch_word(RPTR_AT(0)),
+-		    scratch_word(RING_FENCE_AT(0)), last_ticket[0], ring1_at, scratch_word(RPTR_AT(1)),
+-		    scratch_word(RING_FENCE_AT(1)), last_ticket[1]);
++		    completion_word(RING_FENCE_AT(0)), last_ticket[0], ring1_at, scratch_word(RPTR_AT(1)),
++		    completion_word(RING_FENCE_AT(1)), last_ticket[1]);
+ 	}
+ 	if (space_faulted(&core_space)) {
+ 		wr(smmu + context + SMMU_CB_FSR, SMMU_FSR_ALL);

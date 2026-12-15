@@ -1,0 +1,13 @@
+--- a/psci_smp.c
++++ b/psci_smp.c
+@@ -950,8 +950,8 @@
+ 	return (int64_t)(int32_t)(uint32_t)x0;
+ }
+ 
+-#define redwood_ufs_core0_is_suspended ((bool (*)(void))0)
+-#define redwood_ufs_set_c0_xnu_idle ((void (*)(uint32_t idle))0)
++extern bool redwood_ufs_core0_is_suspended(void) __attribute__((weak));
++extern void redwood_ufs_set_c0_xnu_idle(uint32_t idle) __attribute__((weak));
+ extern bool hakios_cpu_idle_quiet_light_get(void) __attribute__((weak));
+ 
+ /* v54: the C4 floor in force (psci_c4_v54=0: the Wave-5 floors exactly as before). */

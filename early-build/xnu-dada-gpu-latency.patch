@@ -1,0 +1,101 @@
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -1997,6 +1997,12 @@
+ static uint32_t timed, timed_count, timed_by[7];
+ static uint64_t timed_ticks;
+ static uint64_t busy_ticks;             /* all the core has worked, never reset (the governor's) */
++static TUNABLE(uint32_t, gpu_latency_stride, "dadagpu_latency_stride", 0);
++static struct gpu_latency_sample {
++	uint32_t ticket, slot;
++	int32_t pid;
++	uint64_t queued, queued_cpu;
++} gpu_latency[RINGS];
+ static struct {
+ 	uint64_t start, size;
+ } va_free[1024];
+@@ -2187,6 +2193,49 @@
+ 	to_memory((vm_offset_t)start, size);
+ }
+ 
++/* The GMU always-on counter is read in the same tick units as the CP stamps. */
++static uint64_t
++gpu_latency_clock(void)
++{
++	uint32_t high = G(G8_GMU_ALWAYS_ON_COUNTER_H);
++	uint32_t low = G(G8_GMU_ALWAYS_ON_COUNTER_L);
++	uint32_t next = G(G8_GMU_ALWAYS_ON_COUNTER_H);
++
++	if (next != high) {
++		low = G(G8_GMU_ALWAYS_ON_COUNTER_L);
++	}
++	return (uint64_t)next << 32 | low;
++}
++
++static void
++gpu_latency_observe(uint32_t ring, uint32_t finished, const char *source)
++{
++	struct gpu_latency_sample *sample = &gpu_latency[ring];
++
++	if (sample->ticket == 0 || (int32_t)(finished - sample->ticket) < 0) {
++		return;
++	}
++	/* Timestamp the observation before invalidating the separate CP stamp cache line. */
++	uint64_t seen = gpu_latency_clock(), cpu = mach_absolute_time(), cpu_ns;
++	volatile uint64_t *stamp = (volatile uint64_t *)(core_scratch.memory + RING_TIMES_AT(ring) + 16 * sample->slot);
++
++	to_memory((vm_offset_t)stamp, 16);
++	uint64_t start = stamp[0], end = stamp[1];
++	absolutetime_to_nanoseconds(cpu - sample->queued_cpu, &cpu_ns);
++	uint64_t elapsed_ns = seen >= sample->queued ? (seen - sample->queued) * 10000 / 192 : 0;
++	uint64_t skew_ns = elapsed_ns > cpu_ns ? elapsed_ns - cpu_ns : cpu_ns - elapsed_ns;
++
++	if (sample->queued != 0 && sample->queued <= start && start < end && end <= seen && skew_ns < 50000) {
++		say("lat ring=%u pid=%d ticket=%u source=%s queue_us=%llu gpu_span_us=%llu observe_us=%llu elapsed_ns=%llu\n",
++		    ring, sample->pid, sample->ticket, source, (start - sample->queued) * 10 / 192,
++		    (end - start) * 10 / 192, (seen - end) * 10 / 192, cpu_ns);
++	} else {
++		say("lat rejected ring=%u ticket=%u source=%s skew_ns=%llu\n",
++		    ring, sample->ticket, source, skew_ns);
++	}
++	sample->ticket = 0;
++}
++
+ bool
+ dada_gpu_done(uint32_t which)
+ {
+@@ -2200,7 +2249,11 @@
+ 		word = (volatile uint32_t *)(core_scratch.memory + RING_FENCE_AT(which & 1));
+ 	}
+ 	to_memory((vm_offset_t)word, 4);
+-	return (int32_t)(*word - which) >= 0;
++	uint32_t finished = *word;
++	if (preempt_on && gpu_latency_stride != 0) {
++		gpu_latency_observe(which & 1, finished, "fence");
++	}
++	return (int32_t)(finished - which) >= 0;
+ }
+ 
+ uint32_t
+@@ -2333,6 +2386,9 @@
+ 		volatile uint64_t *times = (volatile uint64_t *)(core_scratch.memory + RING_TIMES_AT(r));
+ 		uint32_t done = *(volatile uint32_t *)(core_scratch.memory + RING_FENCE_AT(r));
+ 
++		if (gpu_latency_stride != 0) {
++			gpu_latency_observe(r, done, "collect");
++		}
+ 		if (ring_count[r] - ring_timed[r] > TIMES) {
+ 			ring_timed[r] = ring_count[r] - TIMES;
+ 		}
+@@ -3072,6 +3128,12 @@
+ 	ring(MARKER_IFPC_ON);
+ 	ring_yield(1);
+ 	ring_select(0);
++	if (gpu_latency_stride != 0 && ring_count[r] % gpu_latency_stride == 0) {
++		gpu_latency[r] = (struct gpu_latency_sample){
++		    .ticket = ticket, .slot = slot, .pid = slot_pid[r][slot],
++		    .queued = gpu_latency_clock(), .queued_cpu = mach_absolute_time(),
++		};
++	}
+ 	ring_flush(r);
+ 	preempt_trigger();
+ 	lck_mtx_unlock(preempt_lock);

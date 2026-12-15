@@ -1,0 +1,51 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -175,6 +175,7 @@
+ static TUNABLE(uint32_t, gRefreshHz, "fb_hz", kFBRefreshHz);
+ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
+ static TUNABLE(uint32_t, gVSyncTrace, "fb_vsync_trace", 0);
++static TUNABLE(uint32_t, gHoldLastOnGpuTimeout, "fb_hold_on_gpu_timeout", 0);
+ extern "C" uint64_t redwood_touch_activity;
+ /*
+  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
+@@ -1180,7 +1181,12 @@
+ 	const uint64_t traceStart = gVSyncTrace && traceTouch(began) ? began : 0;
+ 	uint32_t layers = 0;
+ 	MiniIOSurface * recorded = NULL;
++	unsigned savedShownNext = fShownNext;
++	decltype(fShown) savedShown;
+ 	bool report;
++	if (gHoldLastOnGpuTimeout) {
++		memcpy(savedShown, fShown, sizeof(fShown));
++	}
+ 
+ 	/*
+ 	 * dada: a swap can come before the GPU work that draws its surface has reached the kernel (the render server swaps once its
+@@ -1217,11 +1223,23 @@
+ 		fShown[slot].drawn = s->drawn;
+ 	}
+ 	const uint64_t traceStale = traceStart != 0 ? mach_absolute_time() : 0;
++	/* The presenter has not touched the active scanout buffer at this point. */
+ 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+-		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
+-			IOLog("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; shown as it is\n",
+-			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
+-		}
++		if (surfaces[layer] == NULL || MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
++			continue;
++		}
++		if (gHoldLastOnGpuTimeout) {
++			fShownNext = savedShownNext;
++			memcpy(fShown, savedShown, sizeof(fShown));
++			IOLog("MiniIOMobileFramebuffer: holding the last frame: swap %u surface %u GPU timeout\n",
++			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)));
++			if (traceStart != 0) {
++				redwood_tl("tl: drop %u gpu_fence at %llu\n", swapWord(swap, SWAP_ID), micros(mach_absolute_time()));
++			}
++			return; /* presenter() still retires this queue slot and releases its references */
++		}
++		IOLog("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; shown as it is\n",
++		    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
+ 	}
+ 	ready = mach_absolute_time();
+ 	fStatWaiting += ready - began;
