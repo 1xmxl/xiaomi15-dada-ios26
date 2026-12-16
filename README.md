@@ -1,6 +1,10 @@
 # 小米 15 · iOS 26 移植
 
-小米 15（dada，SM8750），iOS 26.6.2（23G90）。截至 2026-12-15，最新离线版本为 **V97i**，最近一次实机版本为 **V97h**。当前仍是开发版本，iOS 蜂窝数据尚未打通。
+小米 15（dada，SM8750），iOS 26.6.2（23G90）。**V97i 仍是开发版本。** 原环境的桥接版已在小米 15 临时启动，主卡就绪，蜂窝网络未注册。
+
+**[从这里开始核对 V97i 源码和启动包](current/README.md)**
+
+只使用 Apple 系统镜像和基础启动脚本，触摸和 GPU 可能已工作，其他 V97i 改动不会自动合入。首版归档缺少部分内核、文件系统和用户空间源码。新版可从干净 XNU 源码合并补丁，已核对 175 个文件。完整链接、组装 RAM 盘及在新环境启动仍未验证。
 
 [各版索引](docs/VERSIONS.md) · [当前内核来源](docs/CURRENT.md) · [V97i 修改说明](versions/dada-port97i/report.md) · [验证状态及镜像散列](versions/dada-port97i/status.json)
 
@@ -11,7 +15,7 @@
 | 显示 | V84 至 V86 的桌面图标和上滑闪屏有所改善。[V97a](versions/dada-port97a/report.md) 修正 IOSurface 复用时的内容版本追踪 | 高负载图标消失、偶发闪屏、控制中心和子菜单卡顿 |
 | 日用功耗 | [V97](versions/dada-port97/report.md) 引入空闲触摸轮询退避和轻载加速调整，保留温控和频点表 | 连续打开应用时的耗电、温升及首触延迟 |
 | 独立注册 | [V97b](versions/dada-port97b/result97b.json) 在第 5、20、50 秒均注册 NR5G-SA，分组域已附着 | 用户数据会话、短信和语音 |
-| iOS 接管 | [V97h](versions/dada-port97h/result97h.json) 有双向通信，检测到 USIM，主应用仍未分配。首次复位前就未注册 | V97i 的主卡会话、网络注册、真实数据连接及复位情况 |
+| iOS 接管 | [V97i](versions/dada-port97i/report.md) 三次主卡就绪，第 50 秒搜网，约第 54 秒复位 | 注册、移动数据、短信和语音 |
 
 V97i 依据 23G90 的主副槽字段分别解析请求。只在明确选择第一槽、卡状态及其他检查均通过时，允许一次主应用会话请求。不会提交 PIN。独立注册和 iOS 桥接各自使用独立配置，诊断窗口结束后均关闭基带。桥接配置为节省参数长度，使用现有的 1100 MHz GPU 默认值。CPU、GPU 调频逻辑和温控未在本轮修改。
 
@@ -46,5 +50,5 @@ python3 tools/offline_check.py
 - [versions](versions) 保存 V64 至 V97i 各阶段留存的源码、补丁、构建和核验脚本、选取的编译清单、实测摘要及离线结果。实验分支并非全部生效，实际输入以 [V97i 链接清单](versions/dada-port97i/radio97i.filelist) 为准。另见 [V92 引导器](versions/dada-port92/dada92.c)、[Metal 插件](versions/dada-port86/RedwoodMetalPlugin.mm) 和 [V93 编译参数调查](versions/dada-port93/recovered93.json)。
 - 参考 [红魔 NX789J](https://github.com/GIT-LINCC/nx789j-hakios-ios26) 和 [K90](https://github.com/iola1999/hackios-xnu-kernel) 的实现，具体变更见版本报告。各上游保留原许可。
 - 仓库不含 IPSW、系统卷、厂商固件、签名材料、设备标识、原始手机日志、编译产物或第三方图形验证样例全集。历史文档中的部分链接只在原工作区有效。脚本中的 DADA_DEVICE_SERIAL、LOCAL_USER、BUILD_HOST、BUILD_USER 和 LOCAL_BUILD_KEY 是占位符。
-- 完整重建仍需原 XNU 构建树、工具链、SDK、前版目标文件及本地系统素材。先核对 [V97h](versions/dada-port97h/report.md) 依赖，再查阅 [V97i 构建脚本](versions/dada-port97i/build97i.py) 和 [打包脚本](versions/dada-port97i/pack97i.py)。历史设备脚本可能触发重启或写入，离线回归不调用它们。
+- [源码准备工具](tools/prepare_v97i.py) 无需旧版目标文件。原环境的增量链接和打包脚本仍需旧版目标文件、工具链、SDK 和本地系统素材。复查历史流程时先核对 [V97h](versions/dada-port97h/report.md) 依赖，再查阅 [V97i 构建脚本](versions/dada-port97i/build97i.py) 和 [打包脚本](versions/dada-port97i/pack97i.py)。历史设备脚本可能触发重启或写入，离线回归不调用它们。
 

@@ -1,7 +1,7 @@
 {
   "version": "V97i",
   "kernel": "192787a7a194cedb260460b6f531c817f2c9fb503b5dbe0a194a91d08f9038d4",
-  "device_tested": false,
+  "device_tested": true,
   "release_ready": false,
   "payloads": {
     "daily": {
@@ -50,5 +50,18 @@
   "offline_checks_passed": true,
   "complete": false,
   "resume_sha256": "ab1dd8f10f101b8c5eb4cf1c1a59339df2e8f27a7aa6cd77f1a94d3277a9f622",
-  "sessions": []
+  "sessions": [
+    {
+      "profile": "bridge-a",
+      "logs": 24,
+      "usb_errors": 0,
+      "ready_ms": [
+        661
+      ],
+      "registered_rounds": [],
+      "bridge_traffic": true,
+      "shutdown_verified": true,
+      "reset_events": 1
+    }
+  ]
 }
