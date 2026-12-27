@@ -1,0 +1,33 @@
+name: 问题反馈
+description: 记录可以复现的问题，方便其他人对照同一版本排查。
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请搜索已有反馈。只贴脱敏摘要，移除手机号、设备序列号、SIM 标识及个人路径。
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交号
+      placeholder: 例如 en3f + audio21，或写明版本未知
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 运行方式
+      options:
+        - 独立分区双系统
+        - DSU
+        - 电脑端构建或离线验证
+        - 其他或未确定
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤、预期和实际结果
+      description: 请写明触发条件、出现次数及可用的脱敏日志片段。
+    validations:
+      required: true

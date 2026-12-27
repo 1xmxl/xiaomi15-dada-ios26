@@ -1,0 +1,28 @@
+name: 协作任务
+description: 登记正在做的工作，或提出一个可以认领的开发、调查或联测任务。
+labels: ["协作任务"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先在[协作看板](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/1)查重。提交后可在侧栏将 #1 设为父任务。自己认领时把自己加到 Assignees。
+  - type: textarea
+    id: scope
+    attributes:
+      label: 这次准备解决什么
+      description: 写清要改的范围或要调查的问题。已有分支、同类任务或相关文件可直接贴链接。
+      placeholder: 例如，复现 en3f 听筒切回扬声器后没有声音的问题。
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: 怎么判断完成
+      placeholder: 例如，给出可重复的切换步骤、使用的插件版本和三次测试的结果。
+    validations:
+      required: true
+  - type: textarea
+    id: coordination
+    attributes:
+      label: 当前进展和需要配合的地方
+      description: 可写基线版本、自己准备做的部分、共享文件、依赖的任务或需要的测试环境。
