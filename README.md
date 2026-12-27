@@ -1,5 +1,7 @@
 # 小米 15 · iOS 26 移植
 
+**[下载 V97i 开发包](https://github.com/1xmxl/xiaomi15-dada-ios26/releases/download/v97i-dsu-preview/V97i-devkit.zip) · [修改代码、重新打包和手机测试](docs/PHONE-TEST.md)**。真机需要匹配的 23G90 系统卷。预览版尚未完成真机验收。
+
 **[本地构建 23G90 系统卷和 V97i 启动包](docs/BUILD-23G90.md)** · 附输入检查、回读校验和已知限制。系统卷由开发者在本地生成。完整固件构建和真机启动仍待验证。
 
 **[协作看板与任务认领](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/1)** · [协作指南和团队名单](CONTRIBUTING.md) · [新建任务或反馈问题](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/new/choose)
