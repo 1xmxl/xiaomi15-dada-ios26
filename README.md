@@ -4,6 +4,8 @@
 
 **[从这里开始核对 V97i 源码和启动包](current/README.md)**
 
+[en3f 内核改动、audio21 源码与 Mav25 固件处理](current/en3f-audio21/README.md) · 由 @PdyLZY（SkyLZY-233）提供。
+
 只使用 Apple 系统镜像和基础启动脚本，触摸和 GPU 可能已工作，其他 V97i 改动不会自动合入。首版归档缺少部分内核、文件系统和用户空间源码。新版可从干净 XNU 源码合并补丁，已核对 175 个文件。完整链接、组装 RAM 盘及在新环境启动仍未验证。
 
 [各版索引](docs/VERSIONS.md) · [当前内核来源](docs/CURRENT.md) · [V97i 修改说明](versions/dada-port97i/report.md) · [验证状态及镜像散列](versions/dada-port97i/status.json)

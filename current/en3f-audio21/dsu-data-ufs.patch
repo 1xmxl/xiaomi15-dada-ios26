@@ -1,0 +1,217 @@
+diff --git a/bsd/dev/redwood_ufs.c b/bsd/dev/redwood_ufs.c
+--- a/bsd/dev/redwood_ufs.c
++++ b/bsd/dev/redwood_ufs.c
+@@ -66,6 +66,7 @@
+ #define BLOCK_VERSION      3
++#define BLOCK_PART_DSU_DATA_FLAGS 6u
+@@ -300,4 +301,9 @@
+ static uint32_t ufs_hfs_ready, ufs_hfs_bsize = 4096u;
++static int ufs_dsu_data_part = -1;
+ static uint64_t ufs_hfs_reads, ufs_hfs_read_bytes, ufs_hfs_writes, ufs_hfs_write_bytes, ufs_hfs_syncs, ufs_hfs_errors;
+ 
+ SYSCTL_DECL(_kern_redwood);
++static uint32_t ufs_dsu_data_ready, ufs_dsu_data_blank;
++static uint64_t ufs_dsu_data_blocks;
++SYSCTL_INT(_kern_redwood, OID_AUTO, ufs_dsu_data_ready, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &ufs_dsu_data_ready, 0, "Writable userdata_gsi verified by the DSU loader");
++SYSCTL_INT(_kern_redwood, OID_AUTO, ufs_dsu_data_blank, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &ufs_dsu_data_blank, 0, "All userdata_gsi blocks were zero before mount");
++SYSCTL_QUAD(_kern_redwood, OID_AUTO, ufs_dsu_data_blocks, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &ufs_dsu_data_blocks, "Number of native blocks on userdata_gsi");
+@@ -567,6 +572,54 @@
++static int
++ufs_dsu_write(uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len)
++{
++	const uint64_t block_size = 4096;
++	uint8_t *bounce = NULL;
++	int error = 0;
++
++	if (!ufs_dsu_data_ready || part != (uint32_t)ufs_dsu_data_part) {
++		return EROFS;
++	}
++	if (offset > ufs_part_bytes(part) || len > ufs_part_bytes(part) - offset) {
++		return EINVAL;
++	}
++	if ((offset | len) & (block_size - 1)) {
++		bounce = kalloc_data(block_size, Z_WAITOK);
++		if (bounce == NULL) {
++			return ENOMEM;
++		}
++	}
++	lck_mtx_lock(&ufs_lock);
++	if (ufshc_list_in()) {
++		error = EROFS;
++	}
++	while (len > 0 && error == 0) {
++		uint64_t first = offset / block_size, skip = offset % block_size, take;
++		if (skip != 0 || len < block_size) {
++			take = MIN(len, block_size - skip);
++			error = ufs_request(BLOCK_OP_READ, part, first, 1, bounce, NULL);
++			if (error == 0) {
++				memcpy(bounce + skip, src, (size_t)take);
++				error = ufs_request(BLOCK_OP_WRITE, part, first, 1, NULL, bounce);
++			}
++		} else {
++			uint64_t count = MIN(len / block_size, ufs_buffer_size / block_size);
++			take = count * block_size;
++			error = ufs_request(BLOCK_OP_WRITE, part, first, count, NULL, src);
++		}
++		offset += take;
++		src += take;
++		len -= take;
++	}
++	lck_mtx_unlock(&ufs_lock);
++	if (bounce != NULL) {
++		kfree_data(bounce, block_size);
++	}
++	return error;
++}
++
+ /*
+  * Bytes [offset, offset + len) of partition part into dst, whatever their alignment, through the
+@@ -851,7 +903,7 @@ ufs_open(dev_t dev, int flags, __unused int devtype, __unused proc_t p)
+ 		return ENXIO;
+ 	}
+-	if (flags & FWRITE) {
++	if ((flags & FWRITE) && part != (uint32_t)ufs_dsu_data_part) {
+ 		return EROFS;           /* all other block devices never write */
+@@ -915,6 +967,8 @@ ufs_strategy_io(buf_t bp, uint32_t part, bool is_hfs, bool is_read, uint64_t offset, uint64_t len)
+ 		    ? ufs_hfs_read(offset, (uint8_t *)io_addr, len)
+ 		    : ufs_hfs_write(offset, (const uint8_t *)io_addr, len);
++	} else if (!is_read) {
++		error = ufs_dsu_write(part, offset, (const uint8_t *)io_addr, len);
+ 	} else {
+@@ -982,17 +1036,26 @@ ufs_strategy(buf_t bp)
+ 		return;
+ 	}
+-	if (!(buf_flags(bp) & B_READ)) {
++	bool is_read = (buf_flags(bp) & B_READ) != 0;
++	if (!is_read && part != (uint32_t)ufs_dsu_data_part) {
+ 		buf_seterror(bp, EROFS);         /* all other block devices never write */
+ 		buf_biodone(bp);
+ 		return;
+ 	}
+ 	size = ufs_part_bytes(part);
++	if (buf_blkno(bp) < 0 || (uint64_t)buf_blkno(bp) > size / ufs_bsize[part]) {
++		buf_seterror(bp, EINVAL);
++		buf_setresid(bp, buf_count(bp));
++		buf_biodone(bp);
++		return;
++	}
+ 	offset = (uint64_t)buf_blkno(bp) * ufs_bsize[part];
+ 	len = buf_count(bp);
+-	if (offset >= size) {
+-		buf_seterror(bp, offset == size ? 0 : EINVAL);
++	if (offset == size || (!is_read && len > size - offset)) {
++		buf_seterror(bp, is_read ? 0 : EINVAL);
+ 		buf_setresid(bp, buf_count(bp));
+ 		buf_biodone(bp);
+ 		return;
+ 	}
+-	if (offset + len > size) {
++	if (len > size - offset) {
+ 		len = size - offset;
+ 	}
+-	error = ufs_strategy_io(bp, part, false, true, offset, len);
++	error = ufs_strategy_io(bp, part, false, is_read, offset, len);
+@@ -1089,13 +1152,29 @@ ufs_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused proc_t p)
+ 		*(uint64_t *)data = ufs_part_bytes(part) / ufs_bsize[part];
+ 		return 0;
+ 	case DKIOCISWRITABLE:
+-		*(uint32_t *)data = 0;  /* the block device, which is what a filesystem would ask */
++		*(uint32_t *)data = part == (uint32_t)ufs_dsu_data_part;
+ 		return 0;
+ 	case DKIOCISSOLIDSTATE:
+ 		*(uint32_t *)data = 1u;
+ 		return 0;
++	case DKIOCGETMAXBLOCKCOUNTWRITE:
++		if (part != (uint32_t)ufs_dsu_data_part) {
++			return ENOTTY;
++		}
++		*(uint64_t *)data = ufs_buffer_size / ufs_bsize[part];
++		return 0;
+ 	case DKIOCGETMAXBLOCKCOUNTREAD:
+ 		*(uint64_t *)data = ufs_buffer_size / ufs_bsize[part];
+ 		return 0;
++	case DKIOCGETMAXBYTECOUNTWRITE:
++	case DKIOCGETMAXBYTECOUNTREAD:
++		if (part != (uint32_t)ufs_dsu_data_part) {
++			return ENOTTY;
++		}
++		*(uint64_t *)data = ufs_buffer_size;
++		return 0;
++	case DKIOCSYNCHRONIZECACHE:
++	case DKIOCSYNCHRONIZE: {
++		if (part != (uint32_t)ufs_dsu_data_part) {
++			return ENOTTY;
++		}
++		lck_mtx_lock(&ufs_lock);
++		int error = ufs_dead || ufs_closing ? EIO : 0;
++		lck_mtx_unlock(&ufs_lock);
++		return error;
++	}
+ 	default:
+@@ -1231,15 +1310,24 @@ ufs_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
+ 		return error;
+ 	}
+-	if (part >= ufs_parts || ufs_write_part < 0 || part != (uint32_t)ufs_write_part) {
++	bool is_dsu_data = part == (uint32_t)ufs_dsu_data_part;
++	if (part >= ufs_parts || (!is_dsu_data && part != (uint32_t)ufs_write_part)) {
+ 		return EROFS;
+ 	}
+-	if (ufs_var_busy_pid != proc_selfpid()) {
++	if (!is_dsu_data && ufs_var_busy_pid != proc_selfpid()) {
+ 		/* one writer of the store at a time, and it says so first (kern.redwood.var_busy) */
+ 		ufs_write_refused++;
+ 		return EPERM;
+ 	}
+-	nbs = ufs_page->part[part].block_size;
+-	if (uio_offset(uio) < 0 || (uint64_t)uio_offset(uio) % nbs != 0 || (uint64_t)uio_resid(uio) % nbs != 0) {
++	nbs = is_dsu_data ? 512 : ufs_page->part[part].block_size;
++	if (uio_offset(uio) < 0 || uio_resid(uio) < 0 ||
++	    (uint64_t)uio_offset(uio) % nbs != 0 || (uint64_t)uio_resid(uio) % nbs != 0) {
+ 		return EINVAL;
+ 	}
++	if (is_dsu_data && ((uint64_t)uio_offset(uio) > ufs_part_bytes(part) ||
++	    (uint64_t)uio_resid(uio) > ufs_part_bytes(part) - (uint64_t)uio_offset(uio))) {
++		return EINVAL;
++	}
+@@ -1260,7 +1348,8 @@ ufs_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
+ 		error = uiomove((caddr_t)bounce, (int)want, uio);
+ 		if (error == 0) {
+-			error = ufs_write(part, (uint64_t)at, bounce, (uint64_t)want);
++			error = is_dsu_data ? ufs_dsu_write(part, (uint64_t)at, bounce, (uint64_t)want) :
++			    ufs_write(part, (uint64_t)at, bounce, (uint64_t)want);
+@@ -1900,7 +1989,13 @@ redwood_ufs_init(void)
+ 		return;
+ 	}
++	char var_fs[8] = { 0 };
++	uint32_t native_mode = 0;
++	PE_parse_boot_argn("ufs_native", &native_mode, sizeof(native_mode));
++	bool request_dsu_data = !ufs_native_only && native_mode == 0 && ufs_buffer_size >= 4096 &&
++	    PE_parse_boot_arg_str("var_fs", var_fs, sizeof(var_fs)) && strcmp(var_fs, "dsu") == 0;
+ 	for (uint32_t i = 0; i < ufs_parts; i++) {
+ 		char name[48];
+@@ -1915,11 +2010,22 @@ redwood_ufs_init(void)
+ 		}
+ 		snprintf(name, sizeof(name), "rufs_%s", ufs_page->part[i].name);
+-		(void)devfs_make_node(makedev(ufs_cmajor, i), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "%s", name);
++		if (devfs_make_node(makedev(ufs_cmajor, i), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "%s", name) != NULL &&
++		    request_dsu_data && ufs_page->write_part_plus_one == i + 1 && ufs_page->write_first == 0 &&
++		    ufs_page->part[i].flags == BLOCK_PART_DSU_DATA_FLAGS && ufs_page->part[i].unit == 0xffff &&
++		    ufs_bsize[i] == 4096 && ufs_page->part[i].blocks != 0 &&
++		    ufs_page->part[i].blocks <= UINT64_MAX / 4096 && strcmp(ufs_page->part[i].name, "dsu_data") == 0) {
++			ufs_dsu_data_part = (int)i;
++			ufs_dsu_data_ready = 1;
++			ufs_dsu_data_blank = ufs_page->write_reserved == 1;
++			ufs_dsu_data_blocks = ufs_page->part[i].blocks;
++		}
+ 		made++;
+ 	}
+ 	ufs_ready = true;
+-	printf("ufs: %u partitions of the phone's storage as /dev/ufs_NAME and /dev/rufs_NAME, read only, "
++	printf("ufs: %u partitions of the phone's storage as /dev/ufs_NAME and /dev/rufs_NAME, "
+ 	    "through the loader's page at %llx and its %u KB buffer\n", made, pa, ufs_buffer_size >> 10);
++	if (request_dsu_data) {
++		printf("ufs: verified DSU data device: %s\n", ufs_dsu_data_ready ? "/dev/ufs_dsu_data (read/write)" : "unavailable");
++	}

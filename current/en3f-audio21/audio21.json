@@ -1,0 +1,14 @@
+{
+  "source_apfs": "statusbar-telephony-firmware-wave76-net-hap-audio16-en2x.apfs",
+  "source_sha256": "9e019a9371d6b5c32d150a5d5766bcdb1eaf1ee2d707d5072bd40f9e91d7c80a",
+  "output_sha256": "99a117c23e5314551ef4d9a0bee6eedc8caa3d527f806f304d39980e7f10d4c6",
+  "call_log_sha256": "9723334021d7267afe4062873e997fb995fb8a4daaff502439a841f5bd1993d8",
+  "changed_paths": [
+    "/lib/libdada-statusbar-clock.dylib",
+    "/lib/RedwoodAudio.driver/RedwoodAudio"
+  ],
+  "volume_name": "com.apple.fairplayd.H2",
+  "node_count": 954,
+  "ap_media_sha256": "7e881a9d83d17bf5094322579c096dcf43c9810d9261e332b572916297642282",
+  "redwood_audio_sha256": "c2cb98894494f52733cd55b23fdbeef9deae0cfee21af4b7d79a570920c2dec5"
+}

@@ -1,0 +1,1353 @@
+--- a/gen/ath12k-src/wifi7/hal_rx_desc.h
++++ b/gen/ath12k-src/wifi7/hal_rx_desc.h
+@@ -138,6 +138,38 @@
+ 	__le32 info8;
+ 	__le32 res0;
+ 	__le32 res1;
++} __packed;
++
++struct rx_mpdu_start_qcc2072 {
++	__le32 info0;
++	__le32 info2;
++	__le32 reo_queue_desc_lo;
++	__le32 info1;
++	__le32 pn[4];
++	__le32 info4;
++	__le32 peer_meta_data;
++	__le16 ast_index;
++	__le16 sw_peer_id;
++	__le16 info3;
++	__le16 phy_ppdu_id;
++	__le32 info5;
++	__le32 info6;
++	__le16 frame_ctrl;
++	__le16 duration;
++	u8 addr1[ETH_ALEN];
++	u8 addr2[ETH_ALEN];
++	u8 addr3[ETH_ALEN];
++	__le16 seq_ctrl;
++	u8 addr4[ETH_ALEN];
++	__le16 qos_ctrl;
++	__le32 ht_ctrl;
++	__le32 info7;
++	__le32 res0;
++	__le32 res1;
++	__le32 res2;
++	__le32 info8;
++	__le32 res3;
++	__le32 res4;
+ } __packed;
+ 
+ #define QCN9274_MPDU_START_SELECT_MPDU_START_TAG			BIT(0)
+@@ -1492,7 +1524,7 @@
+ 	struct rx_msdu_end_qcn9274 msdu_end;
+ 	u8 rx_padding0[RX_BE_PADDING0_BYTES];
+ 	__le32 mpdu_start_tag;
+-	struct rx_mpdu_start_qcn9274 mpdu_start;
++	struct rx_mpdu_start_qcc2072 mpdu_start;
+ 	struct rx_pkt_hdr_tlv_qcc2072 pkt_hdr_tlv;
+ 	u8 msdu_payload[];
+ };
+--- a/gen/ath12k-src/dp_peer.c
++++ b/gen/ath12k-src/dp_peer.c
+@@ -419,7 +419,7 @@
+ 	RCU_LOCKDEP_WARN(!rcu_read_lock_held(),
+ 			 "ath12k dp peer find by peerid index called without rcu lock");
+ 
+-	if (!peer_id || peer_id >= ATH12K_DP_PEER_ID_INVALID)
++	if (peer_id >= ATH12K_DP_PEER_ID_INVALID)
+ 		return NULL;
+ 
+ 	index = ath12k_dp_peer_get_peerid_index(dp, peer_id);
+--- a/gen/ath12k-src/dp_rx.c
++++ b/gen/ath12k-src/dp_rx.c
+@@ -1167,8 +1167,7 @@
+ 
+ 	lockdep_assert_held(&dp->dp_lock);
+ 
+-	if (rxcb->peer_id)
+-		peer = ath12k_dp_link_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
++	peer = ath12k_dp_link_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
+ 
+ 	if (peer)
+ 		return peer;
+--- a/gen/ath12k-src/reg.c
++++ b/gen/ath12k-src/reg.c
+@@ -146,6 +146,8 @@
+ 
+ 	bands = hw->wiphy->bands;
+ 	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		if (band == NL80211_BAND_6GHZ && ar->ab->hw_rev == ATH12K_HW_QCC2072_HW10)
++			continue;
+ 		if (!(ar->mac.sbands[band].channels && bands[band]))
+ 			continue;
+ 
+@@ -181,6 +183,8 @@
+ 	ch = arg->channel;
+ 
+ 	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		if (band == NL80211_BAND_6GHZ && ar->ab->hw_rev == ATH12K_HW_QCC2072_HW10)
++			continue;
+ 		if (!(ar->mac.sbands[band].channels && bands[band]))
+ 			continue;
+ 
+@@ -300,7 +304,7 @@
+ 
+ 	if (supported_bands & WMI_HOST_WLAN_2GHZ_CAP) {
+ 		if (ab->hw_params->single_pdev_only) {
+-			phy_id = ar->pdev->cap.band[WMI_HOST_WLAN_2GHZ_CAP].phy_id;
++			phy_id = ar->pdev->cap.band[NL80211_BAND_2GHZ].phy_id;
+ 			reg_cap = &ab->hal_reg_cap[phy_id];
+ 		}
+ 
+@@ -312,7 +316,7 @@
+ 
+ 	if (supported_bands & WMI_HOST_WLAN_5GHZ_CAP && !ar->supports_6ghz) {
+ 		if (ab->hw_params->single_pdev_only) {
+-			phy_id = ar->pdev->cap.band[WMI_HOST_WLAN_5GHZ_CAP].phy_id;
++			phy_id = ar->pdev->cap.band[NL80211_BAND_5GHZ].phy_id;
+ 			reg_cap = &ab->hal_reg_cap[phy_id];
+ 		}
+ 
+--- a/gen/ath12k-src/qmi.c
++++ b/gen/ath12k-src/qmi.c
+@@ -3885,7 +3885,10 @@
+ 
+ static int nw_qmi_qdss_cfg_send(struct ath12k_base *ab)
+ {
+-	const struct firmware *fw;
++	static const char etb_lp[] =
++		"seq_start;\nseq_type:mem_req;\nsink:etb_lp,0x1,0x1000;\n"
++		"sw_pwr_mask:0x35;\nseq_end;\n";
++	const struct firmware *fw = NULL;
+ 	struct nw_qdss_cfg_req *req;
+ 	struct nw_qdss_cfg_resp resp;
+ 	struct qmi_txn txn;
+@@ -3894,19 +3897,25 @@
+ 	u32 piece = 0;
+ 	int ret = 0;
+ 
+-	fw = ath12k_core_firmware_request(ab, "qdss_trace_config.cfg");
+-	if (IS_ERR(fw)) {
+-		ath12k_warn(ab, "qmi qdss: no trace configuration: %ld\n", PTR_ERR(fw));
+-		return PTR_ERR(fw);
++	if (ab->hw_rev == ATH12K_HW_QCC2072_HW10) {
++		at = (const u8 *)etb_lp;
++		left = sizeof(etb_lp);
++	} else {
++		fw = ath12k_core_firmware_request(ab, "qdss_trace_config.cfg");
++		if (IS_ERR(fw)) {
++			ath12k_warn(ab, "qmi qdss: no trace configuration: %ld\n", PTR_ERR(fw));
++			return PTR_ERR(fw);
++		}
++		at = fw->data;
++		left = fw->size;
+ 	}
+ 	req = kzalloc(sizeof(*req), GFP_KERNEL);
+ 	if (!req) {
+ 		ath12k_warn(ab, "qmi qdss: no memory for a request of %zu bytes\n", sizeof(*req));
+-		release_firmware(fw);
++		if (fw)
++			release_firmware(fw);
+ 		return -ENOMEM;
+ 	}
+-	at = fw->data;
+-	left = fw->size;
+ 	while (left) {
+ 		memset(req, 0, sizeof(*req));
+ 		memset(&resp, 0, sizeof(resp));
+@@ -3951,10 +3960,13 @@
+ 		left -= req->data_len;
+ 		piece++;
+ 	}
+-	if (!ret)
++	if (!ret && !fw)
++		ath12k_info(ab, "D124 qdss etb_lp: %zu bytes in %u pieces\n", sizeof(etb_lp), piece);
++	else if (!ret)
+ 		ath12k_info(ab, "qmi qdss: trace configuration sent, %zu bytes in %u pieces\n", fw->size, piece);
+ 	kfree(req);
+-	release_firmware(fw);
++	if (fw)
++		release_firmware(fw);
+ 	return ret;
+ }
+ 
+--- a/gen/ath12k-src/core.c
++++ b/gen/ath12k-src/core.c
+@@ -964,6 +964,8 @@
+ 
+ 	/* put hardware to DBS mode */
+ 	if (ab->hw_params->single_pdev_only) {
++		if (ab->hw_rev == ATH12K_HW_QCC2072_HW10)
++			ath12k_wmi_disable_async_sbs(ab);
+ 		{ extern int hakios_dada_wifi_hw_mode(void); int m = hakios_dada_wifi_hw_mode();	/* tools/mk-ath12k.sh 18 */
+ 		ret = m < 0 ? 0 : ath12k_wmi_set_hw_mode(ab, (enum wmi_host_hw_mode_config_type)m); }
+ 		if (ret) {
+--- a/gen/ath12k-src/wmi.h
++++ b/gen/ath12k-src/wmi.h
+@@ -6497,6 +6497,8 @@
+ 			      bool unsol_bcast_probe_resp_enabled);
+ int ath12k_wmi_probe_resp_tmpl(struct ath12k *ar, u32 vdev_id,
+ 			       struct sk_buff *tmpl);
++int ath12k_wmi_disable_async_sbs(struct ath12k_base *ab);
++void ath12k_wmi_reoq3_vdev_started(struct ath12k *ar, int vdev_id);
+ int ath12k_wmi_set_hw_mode(struct ath12k_base *ab,
+ 			   enum wmi_host_hw_mode_config_type mode);
+ int ath12k_wmi_set_bios_cmd(struct ath12k_base *ab, u32 param_id,
+--- a/gen/ath12k-src/wmi.c
++++ b/gen/ath12k-src/wmi.c
+@@ -977,6 +977,85 @@
+ 	return ret;
+ }
+ 
++#define HAKIOS_REOQ3_MAX 24
++static struct {
++	bool used;
++	struct ath12k *ar;
++	int vdev_id;
++	u8 addr[ETH_ALEN];
++	dma_addr_t paddr;
++	u8 tid, valid;
++	u32 win;
++} hakios_reoq3[HAKIOS_REOQ3_MAX];
++static unsigned long long hakios_reoq3_started_map;
++
++static bool hakios_reoq3_started(int vdev_id)
++{
++	return vdev_id >= 0 && vdev_id < 64 && ((hakios_reoq3_started_map >> vdev_id) & 1);
++}
++
++static bool hakios_reoq3_hold(struct ath12k *ar, int vdev_id, const u8 *addr, dma_addr_t paddr, u8 tid, u8 valid, u32 win)
++{
++	int i;
++	if (vdev_id < 0 || vdev_id >= 64 || hakios_reoq3_started(vdev_id))
++		return false;
++	for (i = 0; i < HAKIOS_REOQ3_MAX; i++) {
++		if (hakios_reoq3[i].used && hakios_reoq3[i].vdev_id == vdev_id && hakios_reoq3[i].tid == tid &&
++		    ether_addr_equal(hakios_reoq3[i].addr, addr))
++			break;
++	}
++	if (i == HAKIOS_REOQ3_MAX) {
++		for (i = 0; i < HAKIOS_REOQ3_MAX && hakios_reoq3[i].used; i++)
++			;
++	}
++	if (i == HAKIOS_REOQ3_MAX)
++		return false;
++	hakios_reoq3[i].used = true;
++	hakios_reoq3[i].ar = ar;
++	hakios_reoq3[i].vdev_id = vdev_id;
++	ether_addr_copy(hakios_reoq3[i].addr, addr);
++	hakios_reoq3[i].paddr = paddr;
++	hakios_reoq3[i].tid = tid;
++	hakios_reoq3[i].valid = valid;
++	hakios_reoq3[i].win = win;
++	return true;
++}
++
++void ath12k_wmi_reoq3_vdev_started(struct ath12k *ar, int vdev_id)
++{
++	static const u8 first[2] = { 16, 0 };
++	int i, k, sent = 0;
++	if (vdev_id < 0 || vdev_id >= 64)
++		return;
++	hakios_reoq3_started_map |= 1ULL << vdev_id;
++	for (k = 0; k < 3; k++) {
++		for (i = 0; i < HAKIOS_REOQ3_MAX; i++) {
++			if (!hakios_reoq3[i].used || hakios_reoq3[i].vdev_id != vdev_id)
++				continue;
++			if (k < 2 && hakios_reoq3[i].tid != first[k])
++				continue;
++			hakios_reoq3[i].used = false;
++			if (!ath12k_wmi_peer_rx_reorder_queue_setup(hakios_reoq3[i].ar, vdev_id, hakios_reoq3[i].addr,
++							       hakios_reoq3[i].paddr, hakios_reoq3[i].tid,
++							       hakios_reoq3[i].valid, hakios_reoq3[i].win))
++				sent++;
++		}
++	}
++	ath12k_info(ar->ab, "reoq3: vdev %d started, flushed %d held queue(s) as 0x6026\n", vdev_id, sent);
++}
++
++static void hakios_reoq3_drop(int vdev_id, const u8 *addr, bool stopped)
++{
++	int i;
++	if (stopped && vdev_id >= 0 && vdev_id < 64)
++		hakios_reoq3_started_map &= ~(1ULL << vdev_id);
++	for (i = 0; i < HAKIOS_REOQ3_MAX; i++) {
++		if (hakios_reoq3[i].used && hakios_reoq3[i].vdev_id == vdev_id &&
++		    (addr == NULL || ether_addr_equal(hakios_reoq3[i].addr, addr)))
++			hakios_reoq3[i].used = false;
++	}
++}
++
+ int ath12k_wmi_vdev_stop(struct ath12k *ar, u8 vdev_id)
+ {
+ 	struct ath12k_wmi_pdev *wmi = ar->wmi;
+@@ -996,6 +1075,7 @@
+ 
+ 	ath12k_dbg(ar->ab, ATH12K_DBG_WMI, "WMI vdev stop id 0x%x\n", vdev_id);
+ 
++	hakios_reoq3_drop(vdev_id, NULL, true);
+ 	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_VDEV_STOP_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to submit WMI_VDEV_STOP cmd\n");
+@@ -1051,7 +1131,8 @@
+ 		chan->band_center_freq2 = cpu_to_le32(center_freq1);
+ 
+ 	} else if (arg->mode == MODE_11BE_EHT160 ||
+-		   arg->mode == MODE_11AX_HE160) {
++		   arg->mode == MODE_11AX_HE160 ||
++		   arg->mode == MODE_11AC_VHT160) {
+ 		if (arg->freq > center_freq1)
+ 			chan->band_center_freq1 = cpu_to_le32(center_freq1 + 40);
+ 		else
+@@ -1354,6 +1435,7 @@
+ 		   "WMI peer delete vdev_id %d peer_addr %pM\n",
+ 		   vdev_id,  peer_addr);
+ 
++	hakios_reoq3_drop(vdev_id, peer_addr, false);
+ 	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_PEER_DELETE_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to send WMI_PEER_DELETE cmd\n");
+@@ -1480,6 +1562,38 @@
+ 	struct wmi_peer_reorder_queue_setup_cmd *cmd;
+ 	struct sk_buff *skb;
+ 	int ret;
++
++	if (ar->ab->hw_rev == ATH12K_HW_QCC2072_HW10) {
++		__le32 *w;
++
++		if (hakios_reoq3_hold(ar, vdev_id, addr, paddr, tid,
++				       ba_window_size_valid, ba_window_size))
++			return 0;
++		skb = ath12k_wmi_alloc_skb(ar->wmi->wmi_ab, 48);
++		if (!skb)
++			return -ENOMEM;
++		w = (__le32 *)skb->data;
++		memset(w, 0, 48);
++		w[0] = cpu_to_le32(0x04c5000c);
++		w[1] = cpu_to_le32(vdev_id);
++		ether_addr_copy((u8 *)&w[2], addr);
++		w[4] = cpu_to_le32(0x0012001c);
++		w[5] = cpu_to_le32(0x04c60018);
++		w[6] = cpu_to_le32(tid);
++		w[7] = cpu_to_le32(lower_32_bits(paddr));
++		w[8] = cpu_to_le32(upper_32_bits(paddr));
++		w[9] = cpu_to_le32(tid);
++		w[10] = cpu_to_le32(ba_window_size_valid);
++		w[11] = cpu_to_le32(ba_window_size);
++		ath12k_info(ar->ab, "wmi rx reorder queue setup (0x6026) vdev_id %d tid %d window %u\n",
++			    vdev_id, tid, ba_window_size);
++		ret = ath12k_wmi_cmd_send(ar->wmi, skb, 0x6026);
++		if (ret) {
++			ath12k_warn(ar->ab, "failed to send reorder queue setup (0x6026)\n");
++			dev_kfree_skb(skb);
++		}
++		return ret;
++	}
+ 
+ 	skb = ath12k_wmi_alloc_skb(ar->wmi->wmi_ab, sizeof(*cmd));
+ 	if (!skb)
+@@ -2662,6 +2776,7 @@
+ 		arg->scan_priority = WMI_SCAN_PRIORITY_MEDIUM;
+ 	else
+ 		arg->scan_priority = WMI_SCAN_PRIORITY_LOW;
++	cmd->scan_priority = cpu_to_le32(arg->scan_priority);
+ 	cmd->notify_scan_events = cpu_to_le32(arg->notify_scan_events);
+ 
+ 	ath12k_wmi_copy_scan_event_cntrl_flags(cmd, arg);
+@@ -4271,6 +4386,33 @@
+ 	return 0;
+ }
+ 
++static int ath12k_wmi_mac_config42(struct ath12k_base *ab, u32 scan_cfg, u32 fw_cfg)
++{
++	struct ath12k_wmi_base *wmi_ab = &ab->wmi_ab;
++	struct sk_buff *skb = ath12k_wmi_alloc_skb(wmi_ab, 4 * sizeof(__le32));
++	__le32 *cmd;
++	int ret;
++
++	if (!skb)
++		return -ENOMEM;
++	cmd = (__le32 *)skb->data;
++	cmd[0] = ath12k_wmi_tlv_cmd_hdr(0x204, 4 * sizeof(__le32));
++	cmd[1] = 0;
++	cmd[2] = cpu_to_le32(scan_cfg);
++	cmd[3] = cpu_to_le32(fw_cfg);
++	ret = ath12k_wmi_cmd_send(&wmi_ab->wmi[0], skb, 0x401f);
++	if (ret)
++		dev_kfree_skb(skb);
++	return ret;
++}
++
++int ath12k_wmi_disable_async_sbs(struct ath12k_base *ab)
++{
++	int ret = ath12k_wmi_mac_config42(ab, 0, 0);
++	ath12k_info(ab, "D124 mac_config scan=0 fw=0 ret=%d\n", ret);
++	return ret;
++}
++
+ int ath12k_wmi_set_hw_mode(struct ath12k_base *ab,
+ 			   enum wmi_host_hw_mode_config_type mode)
+ {
+@@ -4325,6 +4467,9 @@
+ 
+ 	arg.num_band_to_mac = ab->num_radios;
+ 	ath12k_fill_band_to_mac_param(ab, arg.band_to_mac);
++	/* A firmware restart can skip the vdev_stop callback. */
++	hakios_reoq3_started_map = 0;
++	memset(hakios_reoq3, 0, sizeof(hakios_reoq3));
+ 
+ 	dp->peer_metadata_ver = arg.res_cfg.peer_metadata_ver;
+ 
+@@ -4949,6 +5094,9 @@
+ 			ath12k_warn(ab, "unable to extract ext params\n");
+ 			return ret;
+ 		}
++		ath12k_info(ab, "D124 mac defaults scan=%#x fw=%#x\n",
++			    svc_rdy_ext->arg.default_conc_scan_config_bits,
++			    svc_rdy_ext->arg.default_fw_config_bits);
+ 		break;
+ 
+ 	case WMI_TAG_SOC_MAC_PHY_HW_MODE_CAPS:
+--- a/gen/ath12k-src/mac.c
++++ b/gen/ath12k-src/mac.c
+@@ -3952,6 +3952,20 @@
+ 
+ 	arvif->is_up = true;
+ 	arvif->rekey_data.enable_offload = false;
++	if (ar->ab->hw_rev == ATH12K_HW_QCC2072_HW10 && bss_conf->he_support) {
++		ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
++				WMI_VDEV_PARAM_BA_MODE, WMI_BA_MODE_BUFFER_SIZE_256);
++		if (ret)
++			ap_sta->max_rx_aggregation_subframes = 64;
++		ath12k_info(ar->ab, "D124 HE BA window=%u ret=%d\n",
++			    ap_sta->max_rx_aggregation_subframes, ret);
++		if (bss_conf->he_oper.params) {
++			ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
++				WMI_VDEV_PARAM_HEOPS_0_31, bss_conf->he_oper.params);
++			if (ret)
++				ath12k_warn(ar->ab, "D124 HE operation failed: %d\n", ret);
++		}
++	}
+ 
+ 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
+ 		   "mac vdev %d up (associated) bssid %pM aid %d\n",
+@@ -9672,8 +9686,15 @@
+ 	  if (sar > 0) {
+ 		ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_TXPOWER_LIMIT2G, (1u << 8) | (u32)sar, pdev->pdev_id);
+ 		if (!ret) ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_TXPOWER_LIMIT5G, (1u << 8) | (u32)sar, pdev->pdev_id);
+-		if (ret) ath12k_warn(ab, "sar txpower limit: %d\n", ret);
+-		ar->txpower_limit_2g = ar->txpower_limit_5g = (1u << 8) | (u32)sar;
++		if (!ret && ab->hw_rev == ATH12K_HW_QCC2072_HW10) {
++			ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_TXPOWER_LIMIT2G, sar, pdev->pdev_id);
++			if (!ret)
++				ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_TXPOWER_LIMIT5G, sar, pdev->pdev_id);
++		}
++		if (ret)
++			ath12k_warn(ab, "sar txpower limit: %d\n", ret);
++		else
++			ar->txpower_limit_2g = ar->txpower_limit_5g = (u32)sar;
+ 	  } }
+ 	rcu_assign_pointer(ab->pdevs_active[ar->pdev_idx],
+ 			   &ab->pdevs[ar->pdev_idx]);
+@@ -10094,7 +10115,7 @@
+ 
+ 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+ 
+-	if (ar->regdom_set_by_user)
++	if (ar->ab->hw_rev == ATH12K_HW_QCC2072_HW10 || ar->regdom_set_by_user)
+ 		goto fin;
+ 
+ 	if (ar->vdev_id_11d_scan != ATH12K_11D_INVALID_VDEV_ID)
+@@ -11199,8 +11220,21 @@
+ 	arg.mode = ath12k_mac_check_down_grade_phy_mode(ar, arg.mode,
+ 							chandef->chan->band,
+ 							ahvif->vif->type);
++	/* Use the QCC2072 firmware's VHT channel encoding at vdev start.
++	 * Peer association selects HE from the negotiated rates. */
++	if (ab->hw_rev == ATH12K_HW_QCC2072_HW10 && chandef->chan->band == NL80211_BAND_5GHZ) {
++		switch (arg.mode) {
++		case MODE_11BE_EHT160: arg.mode = MODE_11AC_VHT160; break;
++		case MODE_11BE_EHT80: arg.mode = MODE_11AC_VHT80; break;
++		case MODE_11BE_EHT40: arg.mode = MODE_11AC_VHT40; break;
++		case MODE_11BE_EHT20: arg.mode = MODE_11AC_VHT20; break;
++		default: break;
++		}
++	}
+ 	arg.min_power = 0;
+ 	arg.max_power = chandef->chan->max_power;
++	if (ab->hw_rev == ATH12K_HW_QCC2072_HW10 && arg.max_power > 12)
++		arg.max_power = 12;
+ 	arg.max_reg_power = chandef->chan->max_reg_power;
+ 	arg.max_antenna_gain = chandef->chan->max_antenna_gain;
+ 
+@@ -11261,6 +11295,9 @@
+ 		return ret;
+ 	}
+ 
++	if (!restart && ab->hw_rev == ATH12K_HW_QCC2072_HW10)
++		ath12k_wmi_reoq3_vdev_started(ar, arg.vdev_id);
++
+ 	/* TODO: For now we only set TPC power here. However when
+ 	 * channel changes, say CSA, it should be updated again.
+ 	 */
+@@ -11270,7 +11307,8 @@
+ 						   &arvif->reg_tpc_info);
+ 	}
+ 
+-	ar->num_started_vdevs++;
++	if (!restart)
++		ar->num_started_vdevs++;
+ 	ath12k_dbg(ab, ATH12K_DBG_MAC,  "vdev %pM started, vdev_id %d\n",
+ 		   ahvif->vif->addr, arvif->vdev_id);
+ 
+--- a/ath12kwifi/src/nw_sta.c
++++ b/ath12kwifi/src/nw_sta.c
+@@ -13,8 +13,8 @@
+ #include "nw_sta.h"
+ 
+ #define MAX_BSS 48
+-#define IE_MAX 384
+-#define EAPOL_RETRY_MS 1500
++#define IE_MAX 768
++#define EAPOL_SETTLE_MS 25
+ #define STEP_TIMEOUT_MS 300
+ 
+ static u8 OUI_RSN[3] = { 0x00, 0x0f, 0xac };
+@@ -42,12 +42,17 @@
+ static struct {
+   int state, result; struct bss ap; u8 ssid[32]; u8 ssid_len;
+   struct ieee80211_chanctx_conf *ctx; struct ieee80211_sta *sta; int sta_state; int chanctx_up;
++  /* PKR110 lx_join: the first EAPOL frame can race the ASSOC/WMM commands. */
++  u8 pending_eapol[512];
++  unsigned pending_length;
++  bool eapol_ready;
+   int secure; u8 pmk[32]; u8 ptk[48]; u8 anonce[32], snonce[32]; u64 replay; int have_replay; int ptk_ready; int hs_stage;
+   struct ieee80211_key_conf *ptk_key, *gtk_key; u16 seq; u8 gtk_id;
+   u64 started; u64 last_tx; int tries; int rsn_ok; u16 aid;
+   /* message 4 waits for its acknowledgement before the keys go in: the access point may repeat message 3 in the clear meanwhile */
+   u8 gtk[32]; int gtk_len, gtk_idx; int m4_done; u64 m4_at; u64 hb_at; unsigned hb_frames, hb_beacons, hb_quiet; u64 bmiss_at; unsigned bmiss_frames;
+ } C;
++static struct delayed_work g_eapol_timer;
+ static struct delayed_work g_timer; static struct delayed_work g_scan_timer;
+ static int g_scan_running; static int g_connect_waits;
+ static u64 g_scan_retry_at;
+@@ -83,7 +88,8 @@
+   int r = -1; lock();
+   if (i >= 0 && i < g_nbss) { struct bss *b = &g_bss[i]; memcpy(o->bssid, b->bssid, 6); o->ssid_len = b->ssid_len; memcpy(o->ssid, b->ssid, 32);
+     o->freq_mhz = b->freq; o->signal_dbm = b->signal; o->caps = b->caps; o->beacon_int = b->interval; u64 now = lx_now_ms(); o->age_ms = now > b->seen ? (u32)(now - b->seen) : 0;
+-    o->ie_len = b->ie_len; memcpy(o->ie, b->ie, b->ie_len); r = 0; }
++    o->ie_len = b->ie_len < sizeof(o->ie) ? b->ie_len : sizeof(o->ie);
++    memcpy(o->ie, b->ie, o->ie_len); r = 0; }
+   unlock(); return r; }
+ 
+ /* ---- scanning ---- */
+@@ -133,7 +139,8 @@
+ static int rsn_check(const u8 *e) {
+   if (!e) return -1;
+   const u8 *p = e + 2, *end = e + 2 + e[1]; if (end - p < 2) return -1; p += 2;                         /* version */
+-  if (end - p < 4) return -1; p += 4;                                                                /* group cipher: any is accepted for receive */
++  if (end - p < 4 || memcmp(p, OUI_RSN, 3) || p[3] != 4) return -2;
++  p += 4; /* the group key is installed as CCMP */
+   if (end - p < 2) return -1; unsigned n = p[0] | p[1] << 8; p += 2; int ccmp = 0;
+   for (unsigned i = 0; i < n; i++) { if (end - p < 4) return -1; if (!memcmp(p, OUI_RSN, 3) && p[3] == 4) ccmp = 1; p += 4; }
+   if (end - p < 2) return -1; n = p[0] | p[1] << 8; p += 2; int psk = 0;
+@@ -169,37 +176,83 @@
+ static enum nl80211_band g_cap_band;
+ static bool g_ht_on, g_vht_on;
+ 
+-/* freq from a channel number: 2.4 GHz starts at 2407 (channel 14 is 2484), 5 GHz at 5000, 6 GHz at 5950. */
+-static u32 freq_of_index(u8 idx, u32 primary_mhz) {
+-  if (idx <= 14) return idx == 14 ? 2484 : 2407 + 5u * idx;
+-  return (primary_mhz >= 5925 ? 5950u : 5000u) + 5u * idx; }
+-/* The width the access point announces in its own beacons: HT Operation says whether 40 MHz is in use and on which side, VHT Operation
+- * raises a 5 GHz link to 80 MHz. The request, the station entry and the channel context all state this one width — announcing more than
+- * the access point runs gets the association refused, announcing less pins the firmware to a quarter of the usable rate. */
++static u8 g_he_ie[3 + sizeof(struct ieee80211_he_cap_elem) + 8];
++static unsigned g_he_ie_len;
++static bool g_wmm;
+ static enum nl80211_chan_width g_width;
+ static u32 g_center_freq1;
++static struct ieee80211_channel *chan_for(u32 mhz);
++
++static const u8 *ext_ie(const u8 *ies, unsigned len, u8 id) {
++  return (const u8 *)cfg80211_find_elem_match(WLAN_EID_EXTENSION, ies, len, &id, 1, 0);
++}
++
++static const u8 *wmm_ie(const u8 *ies, unsigned len) {
++  const u8 *ie = (const u8 *)cfg80211_find_vendor_elem(0x0050f2, 2, ies, len);
++  return ie && ie[1] >= 7 && ie[7] == 1 ? ie : NULL;
++}
++
++/* Each 20 MHz component, including the primary, must be available. */
++static bool usable_block(u32 center, unsigned width) {
++  unsigned edge = width / 2 - 10;
++  u32 excluded = width == 160 ? IEEE80211_CHAN_NO_160MHZ : IEEE80211_CHAN_NO_80MHZ;
++  bool has_primary = false;
++  for (u32 mhz = center - edge; mhz <= center + edge; mhz += 20) {
++    const struct ieee80211_channel *channel = chan_for(mhz);
++    if (!channel || channel->band != NL80211_BAND_5GHZ ||
++        (channel->flags & (IEEE80211_CHAN_DISABLED | excluded)))
++      return false;
++    has_primary |= mhz == C.ap.freq;
++  }
++  return has_primary;
++}
++
+ static enum nl80211_chan_width ap_width(void) {
+   const u8 *ht = find_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_HT_OPERATION);
+   const u8 *vht = find_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_VHT_OPERATION);
+-  const u32 primary = C.ap.freq;
+-  g_center_freq1 = primary;
+-  if (!ht || ht[1] < 2) return NL80211_CHAN_WIDTH_20_NOHT;
+-  const u8 param = ht[3], offset = param & 0x03;                     /* 1 = above the primary, 3 = below */
+-  const bool any40 = (param & 0x04) && offset;
+-  if (0 && vht && vht[1] >= 5 && primary >= 4900) { /* cap 5 GHz to <=40 MHz HT40/VHT40 for PA stability */
+-    const u8 width = vht[2]; u32 centre = freq_of_index(vht[3], primary);
+-    if (width == 2 && vht[4] < 200) {                                /* 160 MHz: segment 0 is one half, segment 1 the other */
+-      u32 other = freq_of_index(vht[4], primary);
+-      if (other == centre - 40 || other == centre + 40) centre = (centre + other) / 2; }
+-    if (centre && (centre == primary - 30 || centre == primary - 10 || centre == primary + 10 || centre == primary + 30
+-                   || centre == primary - 50 || centre == primary + 50 || centre == primary - 70 || centre == primary + 70)) {
+-      g_center_freq1 = centre;
+-      if (width == 2) return NL80211_CHAN_WIDTH_160;
+-      if (width == 1) return NL80211_CHAN_WIDTH_80;
+-      if (width == 3 && vht[4] < 200) return NL80211_CHAN_WIDTH_80P80; } }
+-  if (!any40) return NL80211_CHAN_WIDTH_20;
+-  g_center_freq1 = offset == 1 ? primary + 10 : primary - 10;
+-  return NL80211_CHAN_WIDTH_40; }
++  const struct ieee80211_channel *primary = chan_for(C.ap.freq);
++  g_center_freq1 = C.ap.freq;
++  if (!primary || !ht || ht[1] < 22) return NL80211_CHAN_WIDTH_20_NOHT;
++  const struct ieee80211_supported_band *band = g_hw->wiphy->bands[primary->band];
++  if (!band || !band->ht_cap.ht_supported) return NL80211_CHAN_WIDTH_20_NOHT;
++  unsigned offset = ht[3] & 3;
++  if (!(ht[3] & 4) || !(band->ht_cap.cap & IEEE80211_HT_CAP_SUP_WIDTH_20_40) ||
++      (offset != 1 && offset != 3)) return NL80211_CHAN_WIDTH_20;
++  /* The Dada link loses ACKs on wide channels near the cell edge. Keep
++   * the primary channel and narrow both the channel context and peer caps. */
++  bool five = primary->band == NL80211_BAND_5GHZ;
++  if (five && C.ap.signal <= -82) return NL80211_CHAN_WIDTH_20;
++  if (five && C.ap.signal > -72 && band->vht_cap.vht_supported &&
++      vht && vht[1] >= 5 && vht[2] >= 1 && vht[2] <= 3 && vht[3]) {
++    u32 center80 = 5000 + 5 * vht[3];
++    u32 center160 = 0;
++    int separation = (int)vht[4] - vht[3];
++    if (vht[2] == 2) {
++      center160 = center80;
++      center80 = C.ap.freq < center160 ? center160 - 40 : center160 + 40;
++    } else if (vht[2] == 1 && (separation == 8 || separation == -8)) {
++      center160 = 5000 + 5 * vht[4];
++    }
++    if (usable_block(center80, 80)) {
++      const struct ieee80211_sta_he_cap *he = ieee80211_get_he_iftype_cap(band, NL80211_IFTYPE_STATION);
++      const u8 *ap_he = ext_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_EXT_HE_CAPABILITY);
++      bool he160 = he && ap_he && ap_he[1] >= 26 && (ap_he[9] & he->he_cap_elem.phy_cap_info[0] & 8);
++      bool vht160 = (band->vht_cap.cap & IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK) != 0;
++      if (C.ap.signal > -65 && center160 && (he160 || vht160) && usable_block(center160, 160)) {
++        g_center_freq1 = center160;
++        return NL80211_CHAN_WIDTH_160;
++      }
++      g_center_freq1 = center80;
++      return NL80211_CHAN_WIDTH_80;
++    }
++  }
++  u32 forbidden = offset == 1 ? IEEE80211_CHAN_NO_HT40PLUS : IEEE80211_CHAN_NO_HT40MINUS;
++  const struct ieee80211_channel *second = chan_for(offset == 1 ? C.ap.freq + 20 : C.ap.freq - 20);
++  if ((primary->flags & forbidden) || !second || (second->flags & IEEE80211_CHAN_DISABLED))
++    return NL80211_CHAN_WIDTH_20;
++  g_center_freq1 = offset == 1 ? C.ap.freq + 10 : C.ap.freq - 10;
++  return NL80211_CHAN_WIDTH_40;
++}
+ static const char *width_name(enum nl80211_chan_width w) {
+   switch (w) { case NL80211_CHAN_WIDTH_160: return "160"; case NL80211_CHAN_WIDTH_80P80: return "80+80";
+   case NL80211_CHAN_WIDTH_80: return "80"; case NL80211_CHAN_WIDTH_40: return "40"; case NL80211_CHAN_WIDTH_20: return "20";
+@@ -213,40 +266,76 @@
+   default: return IEEE80211_STA_RX_BW_20; } }
+ 
+ static void build_cap_ies(enum nl80211_band band) {
++  g_he_ie_len = 0;
++  g_wmm = wmm_ie(C.ap.ie, C.ap.ie_len) != NULL;
+   g_ht_ie_len = g_vht_ie_len = 0; g_ht_on = g_vht_on = false; g_cap_band = band;
+   struct ieee80211_supported_band *sb = g_hw ? g_hw->wiphy->bands[band] : 0; if (!sb) return;
+   /* The radio's own capability, narrowed to the width the access point runs: a 40 MHz claim on a 20 MHz link is not negotiated. */
+   const bool wide = g_width == NL80211_CHAN_WIDTH_40 || g_width == NL80211_CHAN_WIDTH_80 || g_width == NL80211_CHAN_WIDTH_160;
+-  if (sb->ht_cap.ht_supported) {
++  if (sb->ht_cap.ht_supported && g_width != NL80211_CHAN_WIDTH_20_NOHT) {
+     struct ieee80211_ht_cap cap; memset(&cap, 0, sizeof cap);
+-    cap.cap_info = cpu_to_le16(sb->ht_cap.cap & ~(wide ? 0 : IEEE80211_HT_CAP_SUP_WIDTH_20_40));
++    cap.cap_info = cpu_to_le16(sb->ht_cap.cap & ~(wide ? 0 : (IEEE80211_HT_CAP_SUP_WIDTH_20_40 | IEEE80211_HT_CAP_SGI_40)));
+     cap.ampdu_params_info = (sb->ht_cap.ampdu_factor & 0x3) | ((sb->ht_cap.ampdu_density & 0x7) << 2);
+     memcpy(&cap.mcs, &sb->ht_cap.mcs, sizeof cap.mcs);
+     g_ht_ie[0] = WLAN_EID_HT_CAPABILITY; g_ht_ie[1] = sizeof cap; memcpy(g_ht_ie + 2, &cap, sizeof cap);
+     g_ht_ie_len = 2 + sizeof cap; g_ht_on = true;
+   }
+-  if (sb->vht_cap.vht_supported && band != NL80211_BAND_2GHZ) {
++  if (g_ht_on && sb->vht_cap.vht_supported && band == NL80211_BAND_5GHZ &&
++      find_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_VHT_CAPABILITY)) {
+     struct ieee80211_vht_cap cap; memset(&cap, 0, sizeof cap);
+-    cap.vht_cap_info = cpu_to_le32(sb->vht_cap.cap);
++    u32 local = sb->vht_cap.cap;
++    if (g_width != NL80211_CHAN_WIDTH_160)
++      local &= ~(IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK | IEEE80211_VHT_CAP_SHORT_GI_160 |
++                 IEEE80211_VHT_CAP_EXT_NSS_BW_MASK);
++    cap.vht_cap_info = cpu_to_le32(local);
+     memcpy(&cap.supp_mcs, &sb->vht_cap.vht_mcs, sizeof cap.supp_mcs);
+     g_vht_ie[0] = WLAN_EID_VHT_CAPABILITY; g_vht_ie[1] = sizeof cap; memcpy(g_vht_ie + 2, &cap, sizeof cap);
+     g_vht_ie_len = 2 + sizeof cap; g_vht_on = true;
+   }
+-}
++  const struct ieee80211_sta_he_cap *own = ieee80211_get_he_iftype_cap(sb, NL80211_IFTYPE_STATION);
++  const u8 *ap = ext_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_EXT_HE_CAPABILITY);
++  const struct ieee80211_channel *ch = chan_for(C.ap.freq);
++  if (!g_ht_on || !own || !ap || ap[1] < 22 || !ch || (ch->flags & IEEE80211_CHAN_NO_HE)) return;
++  /* The 5 GHz AP repeatedly drops HE40 at -74 to -80 dBm. Keep WMM and
++   * use VHT for this low-RSSI case. peer_he() consumes the same decision. */
++  if (g_vht_on && C.ap.signal <= -72) return;
++  struct ieee80211_he_cap_elem caps = own->he_cap_elem;
++  caps.mac_cap_info[3] |= 0x18;
++  caps.phy_cap_info[6] &= ~0x40;  /* No PPE array follows the MCS maps. */
++  caps.phy_cap_info[0] &= ~0x10;  /* No 80+80 MHz channel context. */
++  if (g_width != NL80211_CHAN_WIDTH_160 || ap[1] < 26 || !(ap[9] & 8))
++    caps.phy_cap_info[0] &= ~8;
++  unsigned map_bytes = (caps.phy_cap_info[0] & 8) ? 8 : 4;
++  g_he_ie_len = 3 + sizeof(caps) + map_bytes;
++  g_he_ie[0] = WLAN_EID_EXTENSION;
++  g_he_ie[1] = g_he_ie_len - 2;
++  g_he_ie[2] = WLAN_EID_EXT_HE_CAPABILITY;
++  memcpy(g_he_ie + 3, &caps, sizeof(caps));
++  memcpy(g_he_ie + 3 + sizeof(caps), &own->he_mcs_nss_supp, map_bytes);
++}
++/* Use the exact same advertised WPA2-PSK/CCMP element in association and M2. */
++static const u8 sta_rsn[] = {
++  WLAN_EID_RSN, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4,
++  1, 0, 0, 0x0f, 0xac, 2, 0, 0
++};
++
+ static void send_assoc(void) {
+-  struct sk_buff *skb = new_frame(256); if (!skb) return;
++  struct sk_buff *skb = new_frame(512); if (!skb) return;
+   mgmt_header(skb, IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_ASSOC_REQ);
+   u16 caps = WLAN_CAPABILITY_ESS | (C.secure ? WLAN_CAPABILITY_PRIVACY : 0) | WLAN_CAPABILITY_SHORT_SLOT_TIME;
+-  u8 *b = skb_put(skb, 4); b[0] = caps; b[1] = caps >> 8; b[2] = 10; b[3] = 0;                   /* listen interval 10 */
++  u8 *b = skb_put(skb, 4); b[0] = caps; b[1] = caps >> 8; b[2] = 1; b[3] = 0;
+   u8 *e = skb_put(skb, 2 + C.ssid_len); e[0] = WLAN_EID_SSID; e[1] = C.ssid_len; memcpy(e + 2, C.ssid, C.ssid_len);
+   int five = C.ap.freq >= 4900; const int *r = five ? rates_5g : rates_2g; int nr = five ? 8 : 12;
+   int first = nr > 8 ? 8 : nr; e = skb_put(skb, 2 + first); e[0] = WLAN_EID_SUPP_RATES; e[1] = first; for (int i = 0; i < first; i++) e[2 + i] = r[i];
+   if (nr > 8) { e = skb_put(skb, 2 + nr - 8); e[0] = WLAN_EID_EXT_SUPP_RATES; e[1] = nr - 8; for (int i = 8; i < nr; i++) e[2 + i - 8] = r[i]; }
+-  if (C.secure) {   /* RSN: version 1, group CCMP, pairwise CCMP, key management PSK, no capabilities */
+-    static const u8 rsn[] = { WLAN_EID_RSN, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0 };
+-    skb_put_data(skb, rsn, sizeof rsn); }
++  if (C.secure) skb_put_data(skb, sta_rsn, sizeof sta_rsn);
+   if (g_ht_ie_len) skb_put_data(skb, g_ht_ie, g_ht_ie_len);
+   if (g_vht_ie_len) skb_put_data(skb, g_vht_ie, g_vht_ie_len);
++  if (g_he_ie_len) skb_put_data(skb, g_he_ie, g_he_ie_len);
++  if (g_wmm) {
++    static const u8 info[] = { 221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0 };
++    skb_put_data(skb, info, sizeof(info));
++  }
+   tx_frame(skb); }
+ 
+ /* ---- chanctx, interface and station entry, in the order a driver of this kind expects ---- */
+@@ -263,7 +352,10 @@
+   if (r && g_width != NL80211_CHAN_WIDTH_20 && g_width != NL80211_CHAN_WIDTH_20_NOHT) {
+     lx_log(4, "wifi: the driver refused a %s MHz channel (%d), retrying at 20 MHz", width_name(g_width), r);
+     lx_free(ctx);
+-    g_width = NL80211_CHAN_WIDTH_20; g_center_freq1 = C.ap.freq; continue; }
++    g_width = NL80211_CHAN_WIDTH_20;
++    g_center_freq1 = C.ap.freq;
++    build_cap_ies(ch->band);
++    continue; }
+   if (r) { lx_free(ctx); return r; }
+   C.ctx = ctx; rcu_assign_pointer(g_vif->bss_conf.chanctx_conf, ctx); nw_wifi_chanctx_set(ctx);
+   g_vif->bss_conf.bssid = C.ap.bssid; memcpy(g_vif->cfg.ap_addr, C.ap.bssid, 6);
+@@ -280,10 +372,64 @@
+  * to what this radio can do with it. The driver picks the peer's phymode and the firmware its transmit rates from this entry: with this
+  * radio's capability in it instead (two streams, LDPC, STBC, beamforming), the firmware sent most frames in a form the access point
+  * never acknowledged (i477: 267 acknowledged, 596 dropped after retries). */
+-static void peer_caps(struct ieee80211_sta *sta) {
++static u16 read_le16(const u8 *p) {
++  return (u16)p[0] | ((u16)p[1] << 8);
++}
++
++static __le16 common_mcs(u16 peer, __le16 local_map) {
++  u16 local = le16_to_cpu(local_map), result = 0;
++  for (unsigned shift = 0; shift < 16; shift += 2) {
++    unsigned a = (peer >> shift) & 3, b = (local >> shift) & 3;
++    unsigned rate = (a == 3 || b == 3) ? 3 : (a < b ? a : b);
++    result |= rate << shift;
++  }
++  return cpu_to_le16(result);
++}
++
++static void peer_he(struct ieee80211_sta *sta, const u8 *ies, unsigned len) {
++  struct ieee80211_sta_he_cap *peer = &sta->deflink.he_cap;
++  struct ieee80211_bss_conf *conf = &g_vif->bss_conf;
++  const u8 *cap = ext_ie(ies, len, WLAN_EID_EXT_HE_CAPABILITY);
++  const u8 *op = ext_ie(ies, len, WLAN_EID_EXT_HE_OPERATION);
++  const struct ieee80211_supported_band *band = g_hw->wiphy->bands[g_cap_band];
++  const struct ieee80211_sta_he_cap *own = ieee80211_get_he_iftype_cap(band, NL80211_IFTYPE_STATION);
++  memset(peer, 0, sizeof(*peer));
++  conf->he_support = false;
++  conf->he_oper.params = 0;
++  if (!g_he_ie_len || !own || !cap || cap[1] < 22) return;
++  if (!op) op = ext_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_EXT_HE_OPERATION);
++  const u8 *maps = cap + 3 + sizeof(peer->he_cap_elem);
++  memcpy(&peer->he_cap_elem, cap + 3, sizeof(peer->he_cap_elem));
++  u8 *phy = peer->he_cap_elem.phy_cap_info;
++  phy[0] &= g_he_ie[9];
++  phy[6] &= ~0x40;
++  struct ieee80211_he_mcs_nss_supp *rates = &peer->he_mcs_nss_supp;
++  const struct ieee80211_he_mcs_nss_supp *local = &own->he_mcs_nss_supp;
++  memset(rates, 0xff, sizeof(*rates));
++  rates->rx_mcs_80 = common_mcs(read_le16(maps), local->tx_mcs_80);
++  rates->tx_mcs_80 = common_mcs(read_le16(maps + 2), local->rx_mcs_80);
++  if ((le16_to_cpu(rates->rx_mcs_80) & 3) == 3 || (le16_to_cpu(rates->tx_mcs_80) & 3) == 3) return;
++  if ((phy[0] & 8) && cap[1] >= 26) {
++    rates->rx_mcs_160 = common_mcs(read_le16(maps + 4), local->tx_mcs_160);
++    rates->tx_mcs_160 = common_mcs(read_le16(maps + 6), local->rx_mcs_160);
++  }
++  if ((le16_to_cpu(rates->rx_mcs_160) & 3) == 3 || (le16_to_cpu(rates->tx_mcs_160) & 3) == 3) {
++    phy[0] &= ~8;
++    if (sta->deflink.bandwidth > IEEE80211_STA_RX_BW_80) sta->deflink.bandwidth = IEEE80211_STA_RX_BW_80;
++  }
++  peer->has_he = conf->he_support = true;
++  if (op && op[1] >= 7)
++    conf->he_oper.params = read_le16(op + 3) | ((u32)read_le16(op + 5) << 16);
++}
++
++static void peer_caps(struct ieee80211_sta *sta, const u8 *ies, unsigned len) {
++  sta->deflink.bandwidth = cap_bandwidth();
++  sta->deflink.smps_mode = IEEE80211_SMPS_OFF;
++  memset(&sta->deflink.ht_cap, 0, sizeof(sta->deflink.ht_cap));
++  memset(&sta->deflink.vht_cap, 0, sizeof(sta->deflink.vht_cap));
+   struct ieee80211_supported_band *sb = g_hw->wiphy->bands[g_cap_band]; if (!sb) return;
+   const bool wide = g_width == NL80211_CHAN_WIDTH_40 || g_width == NL80211_CHAN_WIDTH_80 || g_width == NL80211_CHAN_WIDTH_160;
+-  const u8 *hte = find_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_HT_CAPABILITY);
++  const u8 *hte = find_ie(ies, len, WLAN_EID_HT_CAPABILITY);
+   int nss = 0;
+   if (g_ht_on && hte && hte[1] >= sizeof(struct ieee80211_ht_cap)) {
+     const struct ieee80211_ht_cap *ap = (const void *)(hte + 2); struct ieee80211_sta_ht_cap *h = &sta->deflink.ht_cap; const u16 own = sb->ht_cap.cap;
+@@ -302,7 +448,7 @@
+     h->mcs.rx_highest = ap->mcs.rx_highest; h->mcs.tx_params = ap->mcs.tx_params;
+     for (int i = 0; i < 4; i++) if (h->mcs.rx_mask[i]) nss = i + 1;
+   }
+-  const u8 *vhte = find_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_VHT_CAPABILITY);
++  const u8 *vhte = find_ie(ies, len, WLAN_EID_VHT_CAPABILITY);
+   if (g_vht_on && sta->deflink.ht_cap.ht_supported && vhte && vhte[1] >= sizeof(struct ieee80211_vht_cap)) {
+     const struct ieee80211_vht_cap *ap = (const void *)(vhte + 2); struct ieee80211_sta_vht_cap *v = &sta->deflink.vht_cap; const u32 own = sb->vht_cap.cap;
+     u32 cap = le32_to_cpu(ap->vht_cap_info);
+@@ -321,8 +467,19 @@
+     if (vn > nss) nss = vn;
+   }
+   { int own_nss = 0; for (int i = 0; i < 4; i++) if (sb->ht_cap.mcs.rx_mask[i]) own_nss = i + 1; if (own_nss && nss > own_nss) nss = own_nss; }
++  peer_he(sta, ies, len);
++  if (sta->deflink.he_cap.has_he) {
++    u16 rx = le16_to_cpu(sta->deflink.he_cap.he_mcs_nss_supp.rx_mcs_80);
++    nss = 0;
++    while (nss < 8 && ((rx >> (2 * nss)) & 3) != 3) nss++;
++  }
++  sta->wme = g_vif->bss_conf.qos = g_wmm && wmm_ie(ies, len);
++  u16 max_ba = sta->deflink.he_cap.has_he ? IEEE80211_MAX_AMPDU_BUF_HE : 64;
++  if (g_hw->max_rx_aggregation_subframes && g_hw->max_rx_aggregation_subframes < max_ba)
++    max_ba = g_hw->max_rx_aggregation_subframes;
++  sta->max_rx_aggregation_subframes = max_ba;
+   sta->deflink.rx_nss = nss ? nss : 1;
+-  if (!sta->deflink.vht_cap.vht_supported && sta->deflink.bandwidth > IEEE80211_STA_RX_BW_40) sta->deflink.bandwidth = IEEE80211_STA_RX_BW_40;
++  if (!sta->deflink.he_cap.has_he && !sta->deflink.vht_cap.vht_supported && sta->deflink.bandwidth > IEEE80211_STA_RX_BW_40) sta->deflink.bandwidth = IEEE80211_STA_RX_BW_40;
+   if (!sta->deflink.ht_cap.ht_supported) sta->deflink.bandwidth = IEEE80211_STA_RX_BW_20;
+   lx_log(6, "wifi: peer HT %s cap %04x, VHT %s cap %08x, %d stream%s, width %d", sta->deflink.ht_cap.ht_supported ? "yes" : "no", sta->deflink.ht_cap.cap,
+          sta->deflink.vht_cap.vht_supported ? "yes" : "no", sta->deflink.vht_cap.cap, sta->deflink.rx_nss, sta->deflink.rx_nss == 1 ? "" : "s", sta->deflink.bandwidth);
+@@ -330,9 +487,8 @@
+ static int add_station(void) {
+   struct ieee80211_sta *sta = lx_alloc(sizeof *sta + g_hw->sta_data_size + 16, 1); if (!sta) return -ENOMEM;
+   memcpy(sta->addr, C.ap.bssid, 6); sta->deflink.sta = sta; memcpy(sta->deflink.addr, C.ap.bssid, 6); sta->deflink.link_id = 0;
+-  sta->link[0] = &sta->deflink; sta->max_rx_aggregation_subframes = 8; sta->deflink.rx_nss = 1; sta->deflink.bandwidth = cap_bandwidth();
+-  peer_caps(sta);
+-  sta->wme = true;
++  sta->link[0] = &sta->deflink;
++  peer_caps(sta, C.ap.ie, C.ap.ie_len);
+   enum nl80211_band band = C.ap.freq >= 5925 ? NL80211_BAND_6GHZ : C.ap.freq >= 4900 ? NL80211_BAND_5GHZ : NL80211_BAND_2GHZ;
+   sta->deflink.supp_rates[band] = rate_mask(C.ap.ie, C.ap.ie_len, band);
+   C.sta = sta; nw_wifi_sta_set(sta); int r = g_ops->sta_state(g_hw, g_vif, sta, IEEE80211_STA_NOTEXIST, IEEE80211_STA_NONE);
+@@ -348,14 +504,49 @@
+   struct ieee80211_hdr *h = (void *)skb->data;
+   struct ieee80211_tx_control ctl = { .sta = (C.sta && !is_multicast_ether_addr(h->addr1)) ? C.sta : 0 };
+   C.last_tx = lx_now_ms(); g_ops->tx(g_hw, &ctl, skb); }
+-/* The interface hands Ethernet frames to the hardware, which makes the 802.11 frame and encrypts it with the installed key. */
++/* Match PKR110 lx_ethernet_send. Both control and data frames must use
++ * the encapsulation negotiated for the vdev. The firmware adds the IV. */
+ static void tx_eth(const u8 *e, unsigned len) {
+-  struct sk_buff *skb = new_frame(len); if (!skb) return;
+-  skb_put_data(skb, e, len); skb->protocol = cpu_to_be16(e[12] << 8 | e[13]);
+-  struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb); memset(info, 0, sizeof *info);
+-  info->control.vif = g_vif; info->flags = IEEE80211_TX_CTL_HW_80211_ENCAP; info->control.hw_key = C.ptk_key;
+-  struct ieee80211_tx_control ctl = { .sta = is_multicast_ether_addr(e) ? 0 : C.sta };
+-  C.last_tx = lx_now_ms(); g_ops->tx(g_hw, &ctl, skb); if (len >= 400u) { uint32_t _p = hakios_dada_wifi_tx_pace_ms(); if (_p) msleep(_p); } }
++  if (!C.sta || len < 14) return;
++  bool ethernet = g_vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED;
++  bool qos = C.sta->wme;
++  unsigned header = qos ? 26 : 24;
++  struct sk_buff *skb = new_frame(len + header + 8);
++  if (!skb) return;
++  skb->protocol = cpu_to_be16(e[12] << 8 | e[13]);
++  struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
++  memset(info, 0, sizeof *info);
++  info->control.vif = g_vif;
++  info->control.hw_key = C.ptk_key;
++  if (ethernet) {
++    skb_put_data(skb, e, len);
++    info->flags = IEEE80211_TX_CTL_HW_80211_ENCAP;
++  } else {
++    struct ieee80211_hdr *h = skb_put_zero(skb, header);
++    u16 fc = IEEE80211_FTYPE_DATA | IEEE80211_FCTL_TODS;
++    if (C.ptk_key) fc |= IEEE80211_FCTL_PROTECTED;
++    if (qos) {
++      fc |= IEEE80211_STYPE_QOS_DATA;
++      skb->priority = skb->protocol == cpu_to_be16(ETH_P_PAE) ? 7 : 0;
++      ((u8 *)h)[24] = skb->priority;
++    }
++    h->frame_control = cpu_to_le16(fc);
++    memcpy(h->addr1, C.ap.bssid, 6);
++    memcpy(h->addr2, g_vif->addr, 6);
++    memcpy(h->addr3, e, 6);
++    /* As in lx_ethernet_send(), the firmware assigns the data sequence number. */
++    static const u8 snap[] = { 0xaa, 0xaa, 3, 0, 0, 0 };
++    skb_put_data(skb, snap, sizeof snap);
++    skb_put_data(skb, e + 12, len - 12);
++  }
++  struct ieee80211_tx_control ctl = { .sta = C.sta };
++  C.last_tx = lx_now_ms();
++  g_ops->tx(g_hw, &ctl, skb);
++  if (len >= 400u) {
++    u32 pace = hakios_dada_wifi_tx_pace_ms();
++    if (pace) msleep(pace);
++  }
++}
+ 
+ /* ---- the access point's frames ---- */
+ static void to_eth(struct sk_buff *skb) {
+@@ -383,14 +574,15 @@
+   const u8 *nl = memcmp(C.anonce, C.snonce, 32) < 0 ? C.anonce : C.snonce, *nh = nl == C.anonce ? C.snonce : C.anonce; memcpy(data + 12, nl, 32); memcpy(data + 44, nh, 32);
+   nw_prf(C.pmk, 32, "Pairwise key expansion", data, 76, C.ptk, 384); C.ptk_ready = 1; }
+ static void send_eapol(const struct eapol_key *k, unsigned total) {
+-  struct sk_buff *skb = new_frame(total + 64); if (!skb) return;
+-  struct ieee80211_hdr *h = skb_put_zero(skb, 26); h->frame_control = cpu_to_le16(IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA | IEEE80211_FCTL_TODS);
+-  memcpy(h->addr1, C.ap.bssid, 6); memcpy(h->addr2, g_vif->addr, 6); memcpy(h->addr3, C.ap.bssid, 6); h->seq_ctrl = cpu_to_le16(C.seq++ << 4);
+-  /* like mac80211's control port frames: the highest priority (voice, TID 7) */
+-  ((u8 *)h)[24] = 7; skb->priority = 7;
+-  static const u8 snap[8] = { 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e }; skb_put_data(skb, snap, 8); skb_put_data(skb, k, total);
+-  skb->protocol = cpu_to_be16(ETH_P_PAE);   /* the driver sends the handshake as an 802.11 frame on an Ethernet interface */
+-  tx_frame(skb); }
++  u8 frame[14 + sizeof(*k) + sizeof sta_rsn];
++  if (total > sizeof(frame) - 14) return;
++  memcpy(frame, C.ap.bssid, 6);
++  memcpy(frame + 6, g_vif->addr, 6);
++  frame[12] = 0x88;
++  frame[13] = 0x8e;
++  memcpy(frame + 14, k, total);
++  tx_eth(frame, 14 + total);
++}
+ void nw_wifi_htt_stats(int type); void nw_wifi_rx_state(char *b, int n); void nw_wifi_ring_state(char *b, int n);
+ static void sign(struct eapol_key *k, unsigned total) {
+   u8 h[20]; memset(k->mic, 0, 16); nw_hmac_sha1(C.ptk, 16, (const u8 *)k, total, h); memcpy(k->mic, h, 16); }
+@@ -411,6 +603,7 @@
+   C.hs_stage = 4; finish_authorized(); }
+ /* From the completion of a sent handshake frame. */
+ void nw_sta_eapol_status(bool acked) {
++  if (C.hs_stage == 1) lx_log(6, "D125 wifi M2 tx ack=%u", acked);
+   if (C.hs_stage < 3) return;
+   lx_log(6, "wifi: handshake message 4 %s", acked ? "acknowledged" : "not acknowledged"); if (C.hs_stage == 3) C.m4_done = 1; }
+ static void finish_authorized(void) {
+@@ -433,19 +626,43 @@
+   if (C.hb_quiet == 1) { hakios_dada_wifi_quiet_diag(); if (hakios_dada_wifi_htt_stats()) { nw_wifi_htt_stats(37); nw_wifi_htt_stats(5); nw_wifi_htt_stats(45); nw_wifi_htt_stats(15); } } }
+ static void handle_eapol(const u8 *p, unsigned len) {
+   const struct eapol_key *k = (const void *)p;
+-  if (len < sizeof *k || k->type != 3 || (k->desc != 2 && k->desc != 254)) return;
++  if (len < sizeof *k || k->ver == 0 || k->ver > 3 || k->type != 3 || (k->desc != 2 && k->desc != 254)) return;
+   unsigned info = k->info[0] << 8 | k->info[1], dlen = k->datalen[0] << 8 | k->datalen[1];
+-  if (sizeof *k + dlen > len) return;
++  unsigned declared = (k->len[0] << 8) | k->len[1];
++  if (sizeof *k + dlen > len || declared != sizeof *k - 4 + dlen) return;
+   if ((info & 7) != 2) { lx_log(4, "wifi: key descriptor version %u not handled", info & 7); return; }
+   int pairwise = !!(info & 0x0008), ack = !!(info & 0x0080), mic = !!(info & 0x0100);
+   unsigned total = sizeof *k + dlen; u8 buf[512]; if (total > sizeof buf) return;
+   if (pairwise && ack && !mic) {   /* message 1: the access point's nonce */
+-    memcpy(C.anonce, k->nonce, 32); make_nonce(C.snonce); derive_ptk(); C.replay = be64(k->replay); C.have_replay = 1; C.hs_stage = 1;
+-    struct eapol_key *o = (void *)buf; memset(o, 0, sizeof *o + 22); o->ver = 2; o->type = 3; o->desc = 2;
+-    static const u8 rsn[] = { WLAN_EID_RSN, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0 };
+-    unsigned body = sizeof *o - 4 + sizeof rsn; o->len[0] = body >> 8; o->len[1] = body; o->info[0] = 0x01; o->info[1] = 0x0a; o->keylen[0] = 0;
+-    memcpy(o->replay, k->replay, 8); memcpy(o->nonce, C.snonce, 32); o->datalen[0] = 0; o->datalen[1] = sizeof rsn; memcpy(o->data, rsn, sizeof rsn);
+-    sign(o, sizeof *o + sizeof rsn); send_eapol(o, sizeof *o + sizeof rsn); lx_log(6, "wifi: handshake message 2 sent"); return; }
++    if (C.state != NW_STA_KEYS || C.hs_stage >= 3) return;
++    if (C.have_replay && be64(k->replay) < C.replay) return;
++    if (!C.ptk_ready || memcmp(C.anonce, k->nonce, 32)) {
++      memcpy(C.anonce, k->nonce, 32);
++      make_nonce(C.snonce);
++      derive_ptk();
++    }
++    C.replay = be64(k->replay);
++    C.have_replay = 1;
++    C.hs_stage = 1;
++    struct eapol_key *o = (void *)buf;
++    unsigned bytes = sizeof *o + sizeof sta_rsn;
++    memset(o, 0, bytes);
++    o->ver = k->ver;
++    o->type = 3;
++    o->desc = 2;
++    o->len[0] = (bytes - 4) >> 8;
++    o->len[1] = bytes - 4;
++    o->info[0] = 0x01;
++    o->info[1] = 0x0a;
++    memcpy(o->replay, k->replay, 8);
++    memcpy(o->nonce, C.snonce, 32);
++    o->datalen[1] = sizeof sta_rsn;
++    memcpy(o->data, sta_rsn, sizeof sta_rsn);
++    sign(o, bytes);
++    send_eapol(o, bytes);
++    lx_log(6, "D125 wifi M2 EAPOL v%u sent", k->ver);
++    return;
++  }
+   if (!C.ptk_ready || !mic) return;
+   memcpy(buf, p, total); struct eapol_key *c = (void *)buf; u8 want[16], h[20]; memset(c->mic, 0, 16); nw_hmac_sha1(C.ptk, 16, buf, total, h); memcpy(want, h, 16);
+   if (memcmp(want, k->mic, 16)) { lx_log(4, "wifi: handshake MIC check failed (wrong passphrase?)"); if (C.state == NW_STA_KEYS && pairwise) { connect_done(NW_RES_BAD_KEY); } return; }
+@@ -461,7 +678,7 @@
+     if (t == 0 && l == 0) break; i += 2 + l; }
+   if (pairwise && ack) {   /* message 3: install the keys */
+     if (memcmp(k->nonce, C.anonce, 32)) { lx_log(4, "wifi: handshake nonce changed"); return; }
+-    struct eapol_key *o = (void *)buf; memset(o, 0, sizeof *o); o->ver = 2; o->type = 3; o->desc = 2; unsigned body = sizeof *o - 4; o->len[0] = body >> 8; o->len[1] = body;
++    struct eapol_key *o = (void *)buf; memset(o, 0, sizeof *o); o->ver = k->ver; o->type = 3; o->desc = 2; unsigned body = sizeof *o - 4; o->len[0] = body >> 8; o->len[1] = body;
+     o->info[0] = 0x03; o->info[1] = 0x0a; memcpy(o->replay, k->replay, 8); sign(o, sizeof *o);
+     /* The keys go in once message 4 completed (the timer does it, at the latest after 300 ms). A repeated message 3 is answered the same way, with
+      * its own replay counter. */
+@@ -472,13 +689,185 @@
+     C.hs_stage = 3; C.m4_done = 0; C.m4_at = lx_now_ms(); return; }
+   if (!pairwise && ack) {   /* group key update */
+     if (gtk && gtklen >= 16) install_key(0, gtkid, gtk, 16);
+-    struct eapol_key *o = (void *)buf; memset(o, 0, sizeof *o); o->ver = 2; o->type = 3; o->desc = 2; unsigned body = sizeof *o - 4; o->len[0] = body >> 8; o->len[1] = body;
++    struct eapol_key *o = (void *)buf; memset(o, 0, sizeof *o); o->ver = k->ver; o->type = 3; o->desc = 2; unsigned body = sizeof *o - 4; o->len[0] = body >> 8; o->len[1] = body;
+     o->info[0] = 0x03; o->info[1] = 0x02; memcpy(o->replay, k->replay, 8); sign(o, sizeof *o); send_eapol(o, sizeof *o); } }
+ 
++/* The Wi-Fi dispatcher runs work and RX callbacks on a single thread.
++ * WMI waits may pump RX again, so snapshot requests before calling ath12k. */
++struct ba_request {
++  bool start, amsdu;
++  u8 token, tid;
++  u16 size, timeout, ssn;
++};
++static struct ba_request ba_pending[8];
++static u8 ba_queued, ba_active;
++static unsigned ba_generation;
++static struct work_struct g_ba_work;
++
++static bool parse_ba(const u8 *body, unsigned len, struct ba_request *req) {
++  if (len < 2 || body[0] != 3) return false;
++  memset(req, 0, sizeof(*req));
++  if (body[1] == 0 && len >= 9) {
++    u16 params = read_le16(body + 3);
++    if (!(params & 2)) return false; /* immediate policy */
++    req->start = true;
++    req->token = body[2];
++    req->tid = (params >> 2) & 15;
++    req->amsdu = params & 1;
++    req->size = params >> 6;
++    req->timeout = read_le16(body + 5);
++    req->ssn = read_le16(body + 7) >> 4;
++  } else if (body[1] == 2 && len >= 6) {
++    u16 params = read_le16(body + 2);
++    if (!(params & (1u << 11))) return false; /* peer must be the originator */
++    req->tid = params >> 12;
++  } else {
++    return false;
++  }
++  return req->tid < 8;
++}
++
++static void queue_ba(struct sk_buff *skb) {
++  struct ieee80211_hdr *hdr = (void *)skb->data;
++  struct ieee80211_rx_status *rx = IEEE80211_SKB_RXCB(skb);
++  struct ba_request req;
++  unsigned offset = ieee80211_hdrlen(hdr->frame_control);
++  if (!C.sta || !C.sta->wme || !g_ops->ampdu_action || C.sta_state < IEEE80211_STA_ASSOC ||
++      memcmp(hdr->addr1, g_vif->addr, 6) || memcmp(hdr->addr3, C.ap.bssid, 6)) return;
++  if (ieee80211_has_protected(hdr->frame_control) && !(rx->flag & RX_FLAG_IV_STRIPPED)) offset += 8;
++  if (skb->len < offset || !parse_ba(skb->data + offset, skb->len - offset, &req)) return;
++  ba_pending[req.tid] = req;
++  ba_queued |= 1u << req.tid;
++  lx_queue_work(&g_ba_work);
++}
++
++static void ba_worker(struct work_struct *work) {
++  unsigned generation = ba_generation;
++  for (unsigned tid = 0; tid < 8; tid++) {
++    u8 bit = 1u << tid;
++    if (!(ba_queued & bit)) continue;
++    struct ba_request req = ba_pending[tid];
++    ba_queued &= ~bit;
++    if (!C.sta || C.sta_state < IEEE80211_STA_ASSOC) return;
++    u16 limit = C.sta->max_rx_aggregation_subframes;
++    struct ieee80211_ampdu_params params = {
++      .sta = C.sta, .tid = tid, .ssn = req.ssn, .timeout = req.timeout,
++      .amsdu = req.amsdu, .buf_size = req.size && req.size < limit ? req.size : limit,
++    };
++    int ret = 0;
++    if (ba_active & bit) {
++      params.action = IEEE80211_AMPDU_RX_STOP;
++      ret = g_ops->ampdu_action(g_hw, g_vif, &params);
++      if (generation != ba_generation) return;
++      if (!ret) ba_active &= ~bit;
++    }
++    if (!req.start) continue;
++    struct sk_buff *reply = new_frame(9);
++    if (!reply) continue;
++    if (!ret) {
++      params.action = IEEE80211_AMPDU_RX_START;
++      ret = g_ops->ampdu_action(g_hw, g_vif, &params);
++      if (generation != ba_generation) {
++        dev_kfree_skb(reply);
++        return;
++      }
++      if (!ret) ba_active |= bit;
++    }
++    mgmt_header(reply, IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_ACTION);
++    u8 *body = skb_put_zero(reply, 9);
++    u16 answer = (params.buf_size << 6) | (tid << 2) | 2 | params.amsdu;
++    body[0] = 3;
++    body[1] = 1;
++    body[2] = req.token;
++    body[3] = ret ? 37 : 0;
++    body[5] = answer;
++    body[6] = answer >> 8;
++    body[7] = params.timeout;
++    body[8] = params.timeout >> 8;
++    lx_log(6, "D124 ADDBA tid=%u window=%u ret=%d", tid, params.buf_size, ret);
++    tx_frame(reply);
++    if (generation != ba_generation) return;
++  }
++}
++
++static void reset_ba(void) {
++  ba_generation++;
++  lx_cancel_work(&g_ba_work);
++  ba_queued = ba_active = 0;
++  memset(ba_pending, 0, sizeof(ba_pending));
++}
++
++static void configure_wmm(const u8 *ie) {
++  if (!g_ops->conf_tx || !ie || ie[1] < 24 || ie[6] != 1) return;
++  static const u8 classes[] = { IEEE80211_AC_BE, IEEE80211_AC_BK, IEEE80211_AC_VI, IEEE80211_AC_VO };
++  for (unsigned i = 0; i < 4; i++) {
++    const u8 *record = ie + 10 + i * 4;
++    u8 ac = classes[(record[0] >> 5) & 3];
++    struct ieee80211_tx_queue_params params = {
++      .aifs = record[0] & 15, .acm = (record[0] >> 4) & 1,
++      .cw_min = (1u << (record[1] & 15)) - 1, .cw_max = (1u << (record[1] >> 4)) - 1,
++      .txop = read_le16(record + 2),
++    };
++    if (params.cw_min <= params.cw_max && g_ops->conf_tx(g_hw, g_vif, 0, ac, &params))
++      lx_log(4, "D124 WMM queue %u rejected", ac);
++  }
++}
++
++/* Called on the station worker for both RX formats. Keep one bounded copy
++ * across peer setup and discard it when the association is torn down. */
++static void receive_eapol(const u8 *from, const u8 *data, unsigned len) {
++  if (!C.secure || memcmp(from, C.ap.bssid, 6) || len < sizeof(struct eapol_key) ||
++      len > sizeof C.pending_eapol || data[1] != 3) return;
++  if (C.state == NW_STA_ASSOC || (C.state == NW_STA_KEYS && !C.eapol_ready)) {
++    memcpy(C.pending_eapol, data, len);
++    C.pending_length = len;
++    return;
++  }
++  if (C.state == NW_STA_KEYS || C.state == NW_STA_UP) handle_eapol(data, len);
++}
++
++static void eapol_start(struct work_struct *work) {
++  (void)work;
++  if (C.state != NW_STA_KEYS || !C.sta) return;
++  C.eapol_ready = true;
++  unsigned len = C.pending_length;
++  C.pending_length = 0;
++  lx_log(6, "D125 wifi queues ready pending=%u", len != 0);
++  if (len) handle_eapol(C.pending_eapol, len);
++}
++
++static void eapol_reset(void) {
++  lx_cancel_delayed(&g_eapol_timer);
++  C.eapol_ready = false;
++  C.pending_length = 0;
++  memset(C.pending_eapol, 0, sizeof C.pending_eapol);
++}
++
+ /* ---- association results ---- */
++static bool station_mgmt(const struct ieee80211_mgmt *m, unsigned len) {
++  if (len < 26 || !g_vif || !C.sta || C.state < NW_STA_AUTH ||
++      memcmp(m->sa, C.ap.bssid, 6) || memcmp(C.sta->addr, C.ap.bssid, 6)) return false;
++  bool ours = !memcmp(m->da, g_vif->addr, 6);
++  bool same_bss = !memcmp(m->bssid, C.ap.bssid, 6);
++  bool deauth = ieee80211_is_deauth(m->frame_control);
++  bool disassoc = ieee80211_is_disassoc(m->frame_control);
++  if (deauth || disassoc) {
++    bool broadcast = !memcmp(m->da, "\xff\xff\xff\xff\xff\xff", 6);
++    lx_log(5, "D129 wifi %s reason=%u state=%d local=%d broadcast=%d bss=%d",
++           deauth ? "deauth" : "disassoc", le16_to_cpu(m->u.deauth.reason_code),
++           C.state, ours, broadcast, same_bss);
++    return same_bss && (ours || broadcast);
++  }
++  return same_bss && ours;
++}
++
+ static void on_mgmt(struct sk_buff *skb) {
+   struct ieee80211_mgmt *m = (void *)skb->data; u16 fc = le16_to_cpu(m->frame_control);
+-  if (memcmp(m->sa, C.ap.bssid, 6)) return;
++  if (!station_mgmt(m, skb->len)) return;
++  if (ieee80211_is_action(m->frame_control)) {
++    queue_ba(skb);
++    return;
++  }
+   if (C.state == NW_STA_AUTH && ieee80211_is_auth(m->frame_control) && skb->len >= 30) {
+     u16 status = le16_to_cpu(m->u.auth.status_code), seq = le16_to_cpu(m->u.auth.auth_transaction);
+     if (seq != 2) return;
+@@ -495,22 +884,48 @@
+     if (!g_vif->bss_conf.basic_rates) g_vif->bss_conf.basic_rates = 1;
+     g_vif->bss_conf.assoc_capability = C.ap.caps; g_vif->bss_conf.use_short_slot = true;
+     const u8 *tim = find_ie(C.ap.ie, C.ap.ie_len, WLAN_EID_TIM); if (tim && tim[1] >= 2 && tim[3]) g_vif->bss_conf.dtim_period = tim[3];
++    const u8 *response = skb->data + 30;
++    unsigned length = skb->len - 30;
++    if (find_ie(response, length, WLAN_EID_HT_CAPABILITY))
++      peer_caps(C.sta, response, length);
++    u32 rates = rate_mask(response, length, band);
++    if (rates) C.sta->deflink.supp_rates[band] = rates;
++    lx_log(6, "D124 wifi7 freq=%u width=%s nss=%u HE=%u WMM=%u BA=%u",
++           C.ap.freq, width_name(g_width), C.sta->deflink.rx_nss, C.sta->deflink.he_cap.has_he,
++           C.sta->wme, C.sta->max_rx_aggregation_subframes);
+     if (set_sta_state(IEEE80211_STA_ASSOC)) { connect_done(NW_RES_FAILED); return; }
+-    g_ops->link_info_changed(g_hw, g_vif, &g_vif->bss_conf, BSS_CHANGED_BSSID | BSS_CHANGED_BASIC_RATES | BSS_CHANGED_BEACON_INT | BSS_CHANGED_ERP_SLOT);   /* the association itself is a change of the interface, below */
++    g_vif->cfg.ps = false;
+     g_ops->vif_cfg_changed(g_hw, g_vif, BSS_CHANGED_ASSOC | BSS_CHANGED_IDLE | BSS_CHANGED_SSID);
++    g_ops->link_info_changed(g_hw, g_vif, &g_vif->bss_conf, BSS_CHANGED_BSSID |
++        BSS_CHANGED_BASIC_RATES | BSS_CHANGED_BEACON_INT | BSS_CHANGED_ERP_SLOT |
++        BSS_CHANGED_ERP_PREAMBLE | BSS_CHANGED_QOS | BSS_CHANGED_PS);
++    lx_log(6, "D133 wifi listen=%u ps=%u HE=%u", g_hw->conf.listen_interval,
++           g_vif->cfg.ps, g_vif->bss_conf.he_support);
++    if (C.sta && C.sta->wme) configure_wmm(wmm_ie(response, length));
+     C.started = lx_now_ms(); C.tries = 0;
+-    if (C.secure) { C.state = NW_STA_KEYS; lx_log(6, "wifi: associated, waiting for the key handshake"); }
++    if (C.secure) {
++      C.state = NW_STA_KEYS;
++      lx_queue_delayed(&g_eapol_timer, EAPOL_SETTLE_MS);
++      lx_log(6, "wifi: associated, waiting for the key handshake");
++    }
+     else finish_authorized();
+     return; }
+-  if ((ieee80211_is_deauth(m->frame_control) || ieee80211_is_disassoc(m->frame_control)) && C.state >= NW_STA_AUTH) {
++  if (ieee80211_is_deauth(m->frame_control) || ieee80211_is_disassoc(m->frame_control)) {
+     u16 reason = le16_to_cpu(m->u.deauth.reason_code); lx_log(4, "wifi: access point ended the connection: reason %u (%s)", reason, tx_reasons()); if (hakios_dada_wifi_htt_stats()) nw_wifi_htt_stats(8);
+-    if (C.state == NW_STA_UP) { teardown(1, reason); } else connect_done(NW_RES_REJECTED); }
++    if (C.state == NW_STA_UP) teardown(1, reason);
++    else if (C.state == NW_STA_KEYS && C.hs_stage == 1 && reason == 23) connect_done(NW_RES_BAD_KEY);
++    else connect_done(NW_RES_REJECTED);
++  }
+   (void)fc; }
+ void nw_sta_rx(struct sk_buff *skb) {
+   { struct ieee80211_rx_status *rs = IEEE80211_SKB_RXCB(skb);
+     if (rs->flag & RX_FLAG_8023) {   /* the hardware already made an Ethernet frame of it */
+       nw_wifi_stats.frames++;
+-      if (skb->len >= 14 && !(skb->data[12] == 0x88 && skb->data[13] == 0x8e) && C.state >= NW_STA_KEYS && g_ev.rx) g_ev.rx(skb->data, skb->len);
++      if (skb->len < 14) return;
++      if (skb->data[12] == 0x88 && skb->data[13] == 0x8e)
++        receive_eapol(skb->data + 6, skb->data + 14, skb->len - 14);
++      else if (C.state == NW_STA_UP && g_ev.rx)
++        g_ev.rx(skb->data, skb->len);
+       return; } }
+   if (skb->len < 24) return; nw_wifi_stats.frames++;
+   struct ieee80211_hdr *h = (void *)skb->data;
+@@ -520,7 +935,11 @@
+   if (ieee80211_is_data(h->frame_control) && !memcmp(h->addr2, C.ap.bssid, 6)) {
+     unsigned hl = ieee80211_hdrlen(h->frame_control); struct ieee80211_rx_status *st = IEEE80211_SKB_RXCB(skb);
+     if (ieee80211_has_protected(h->frame_control) && !(st->flag & RX_FLAG_IV_STRIPPED)) hl += 8;
+-    if (skb->len >= hl + 8 && skb->data[hl + 6] == 0x88 && skb->data[hl + 7] == 0x8e && skb->data[hl] == 0xaa) { if (C.secure) handle_eapol(skb->data + hl + 8, skb->len - hl - 8); return; }
++    static const u8 eapol_snap[] = { 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e };
++    if (skb->len >= hl + 8 && !memcmp(skb->data + hl, eapol_snap, 8)) {
++      receive_eapol(h->addr2, skb->data + hl + 8, skb->len - hl - 8);
++      return;
++    }
+     if (C.state == NW_STA_UP || (C.state == NW_STA_KEYS && C.ptk_key)) to_eth(skb); } }
+ 
+ /* ---- the connection's life ---- */
+@@ -529,6 +948,12 @@
+   if (res != NW_RES_OK) { teardown(0, 0); C.state = NW_STA_IDLE; C.result = res; } nw_wifi_stats.last_err = -res;
+   if (g_ev.connect_done) g_ev.connect_done(res); }
+ static void teardown(int notify_lost, int reason) {
++  C.state = NW_STA_IDLE;
++  eapol_reset();
++  reset_ba();
++  g_vif->bss_conf.he_support = false;
++  g_vif->bss_conf.he_oper.params = 0;
++  g_vif->bss_conf.qos = false;
+   if (C.sta) {
+     if (C.ptk_key) { g_ops->set_key(g_hw, DISABLE_KEY, g_vif, C.sta, C.ptk_key); lx_free(C.ptk_key); C.ptk_key = 0; }
+     if (C.gtk_key) { g_ops->set_key(g_hw, DISABLE_KEY, g_vif, 0, C.gtk_key); lx_free(C.gtk_key); C.gtk_key = 0; }
+@@ -554,12 +979,20 @@
+   default: return; }
+   lx_queue_delayed(&g_timer, 100); }
+ 
++static int bss_score(const struct bss *b) {
++  return b->signal + (b->freq >= 4900 && b->freq < 5925 ? 18 : 0);
++}
++
+ static void start_connect(const struct sta_request *req) {
+   if (C.state != NW_STA_IDLE && C.state != NW_STA_SCANNING) return;
+   struct bss *best = 0;
+   lock();
+   for (int i = 0; i < g_nbss; i++) { struct bss *b = &g_bss[i]; if (b->ssid_len != req->ssid_len || memcmp(b->ssid, req->ssid, b->ssid_len)) continue;
+-    if (req->has_bssid && memcmp(b->bssid, req->bssid, 6)) continue; if (!best || b->signal > best->signal) best = b; }
++    if (req->has_bssid && memcmp(b->bssid, req->bssid, 6)) continue;
++    if (req->has_pass && rsn_check(find_rsn(b->ie, b->ie_len)) && !req->has_bssid) continue;
++    if (!req->has_pass && (b->caps & WLAN_CAPABILITY_PRIVACY)) continue;
++    if (!best || bss_score(b) > bss_score(best)) best = b;
++  }
+   if (best) C.ap = *best;
+   unlock();
+   memcpy(C.ssid, req->ssid, 32); C.ssid_len = req->ssid_len; C.result = 0;
+@@ -676,21 +1109,39 @@
+   g_vif->type = NL80211_IFTYPE_STATION; g_vif->bss_conf.vif = g_vif; g_vif->bss_conf.link_id = 0; g_vif->link_conf[0] = &g_vif->bss_conf;
+   memcpy(g_vif->addr, hw->wiphy->perm_addr, 6); g_vif->addr_valid = true; memcpy(g_vif->bss_conf.addr, hw->wiphy->perm_addr, 6); g_vif->bss_conf.bssid = g_no_bssid;   /* a link's own address: the driver makes its vdev with it */ g_vif->cab_queue = IEEE80211_INVAL_HW_QUEUE;
+   for (int i = 0; i < IEEE80211_NUM_ACS; i++) g_vif->hw_queue[i] = IEEE80211_INVAL_HW_QUEUE;
+-  g_vif->offload_flags = IEEE80211_OFFLOAD_ENCAP_ENABLED | IEEE80211_OFFLOAD_DECAP_ENABLED;   /* what the wireless stack gives a station of a driver that supports both */
++  hw->conf.listen_interval = 1;
++  if (ieee80211_hw_check(hw, SUPPORTS_TX_ENCAP_OFFLOAD))
++    g_vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_ENABLED;
++  if (ieee80211_hw_check(hw, SUPPORTS_RX_DECAP_OFFLOAD))
++    g_vif->offload_flags |= IEEE80211_OFFLOAD_DECAP_ENABLED;
++  lx_log(6, "D125 wifi encap=%u decap=%u",
++         !!(g_vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED),
++         !!(g_vif->offload_flags & IEEE80211_OFFLOAD_DECAP_ENABLED));
+   r = g_ops->add_interface(hw, g_vif); if (r) { lx_log(3, "wifi: add interface failed: %d", r); nw_wifi_stats.last_err = r; return; }
+   nw_wifi_vif_add(g_vif); nw_wifi_stats.stage = 4; C.state = NW_STA_IDLE;
++  INIT_WORK(&g_ba_work, ba_worker);
++  INIT_DELAYED_WORK(&g_eapol_timer, eapol_start);
+   INIT_DELAYED_WORK(&g_timer, timer_fn);
+   nw_wifi_scan(NULL, 0); }   /* the first scan starts by itself */
+ 
+ void nw_wifi_restarted(void);
+ void nw_sta_restart(struct ieee80211_hw *hw) {
+   int r, was = C.state;
++  eapol_reset();
++  reset_ba();
+   lx_cancel_delayed(&g_timer);
+   g_scan_retry_at = 0;
+   g_scan_running = 0; g_connect_waits = 0; memset(&g_pending_join, 0, sizeof g_pending_join);
+   memset(&C, 0, sizeof C); C.state = NW_STA_OFF;
+   nw_wifi_bss_set(0, 0, 0, 0); nw_wifi_sta_set(0); nw_wifi_chanctx_set(0);
+   if (!g_vif || !g_ops) return;
++  g_vif->cfg.assoc = false;
++  g_vif->cfg.aid = 0;
++  g_vif->bss_conf.bssid = g_no_bssid;
++  g_vif->bss_conf.he_support = false;
++  g_vif->bss_conf.he_oper.params = 0;
++  g_vif->bss_conf.qos = false;
++  RCU_INIT_POINTER(g_vif->bss_conf.chanctx_conf, NULL);
+   r = g_ops->start(hw); if (r) { lx_log(3, "wifi: restart: start failed: %d", r); nw_wifi_stats.last_err = r; return; }
+   r = g_ops->add_interface(hw, g_vif); if (r) { lx_log(3, "wifi: restart: add interface failed: %d", r); nw_wifi_stats.last_err = r; return; }
+   if (g_ops->reconfig_complete) g_ops->reconfig_complete(hw, IEEE80211_RECONFIG_TYPE_RESTART);

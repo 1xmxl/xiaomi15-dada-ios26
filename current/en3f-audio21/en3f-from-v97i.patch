@@ -1,0 +1,89 @@
+diff --git a/bsd/dev/hakios_dada_cpu.c b/bsd/dev/hakios_dada_cpu.c
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -1,3 +1,5 @@
++#include <stdint.h>
++
+ #define ufshc_v31_poke_dark_idle ((void (*)(void))0)
+ extern void redwood_ufs_core0_stats(uint32_t *mode, uint32_t *fb, uint64_t *c4, uint64_t *cl5,
+     uint64_t *sgi, uint64_t *tmr, uint64_t *err, uint64_t *stray, int64_t *last_err) __attribute__((weak));
+diff --git a/bsd/dev/redwood_audio.c b/bsd/dev/redwood_audio.c
+--- a/bsd/dev/redwood_audio.c
++++ b/bsd/dev/redwood_audio.c
+@@ -383,6 +383,47 @@
+ 	return 0;
+ }
+ 
++
++/*
++ * ioctl(REDWOOD_AUDIO_PATCH_HOST_CLOCK): CoreAudio's host clock frequency -- the double
++ * AudioGetHostClockFrequency() returns, which AMCP::IO_Clock divides by the sample rate to get
++ * the host ticks a frame -- is 24000000.0, the rate of an Apple machine's counter. This
++ * machine's mach clock runs at the rate its timebase says (19200000 Hz). The caller names that
++ * double in its own image; the kernel checks it still holds the old value and writes the new
++ * one into the page it lies on. Returns 0 with status 0 when it wrote, 1 when already new.
++ */
++static int
++audio_patch_host_clock(struct redwood_host_clock_patch *req)
++{
++	uint64_t addr = req->address, expected = req->expected, replacement = req->replacement;
++	uint64_t seen = 0, pa;
++	volatile uint64_t *kv;
++	uintptr_t p;
++	char name[32];
++
++	if (kauth_cred_getuid(kauth_cred_get()) != 0) {
++		name[0] = 0;
++		proc_selfname(name, sizeof(name));
++		if (strcmp(name, "audiomxd") != 0) return EPERM;
++	}
++	if ((addr & 7ULL) != 0 || expected == replacement || expected == 0 || replacement == 0) return EINVAL;
++	if (copyin((user_addr_t)addr, &seen, sizeof(seen)) != 0) return EFAULT;
++	if (seen == replacement) { req->status = 1u; req->reserved = 0u; return 0; }
++	if (seen != expected) { req->status = 3u; req->reserved = 0u; return EINVAL; }
++	pa = pmap_find_pa(get_task_pmap(current_task()), addr);
++	if (pa == 0) { req->status = 4u; req->reserved = 0u; return EFAULT; }
++	kv = (volatile uint64_t *)phystokv(pa);
++	*kv = replacement;
++	for (p = (uintptr_t)kv & ~(uintptr_t)63u; p < (uintptr_t)kv + sizeof(*kv); p += 64u)
++		__asm__ __volatile__ ("dc cvau, %0" :: "r" (p) : "memory");
++	__asm__ __volatile__ ("dsb ish\n\tic ialluis\n\tdsb ish\n\tisb" ::: "memory");
++	seen = 0;
++	if (copyin((user_addr_t)addr, &seen, sizeof(seen)) != 0 || seen != replacement) { req->status = 5u; req->reserved = 0u; return EIO; }
++	req->status = 0u; req->reserved = 0u;
++	printf("redwood-audio: host clock constant patched at %#llx: %#llx -> %#llx\n", addr, expected, replacement);
++	return 0;
++}
++
+ static int
+ audio_ioctl(__unused dev_t dev, u_long command, caddr_t data, __unused int flags, __unused struct proc *p)
+ {
+@@ -390,6 +431,9 @@
+ 
+ 	if (command == REDWOOD_AUDIO_PATCH_SWIFT_CLOCK) {
+ 		return audio_patch_swift_clock((struct redwood_swift_clock_patch *)data);
++	}
++	if (command == REDWOOD_AUDIO_PATCH_HOST_CLOCK) {
++		return audio_patch_host_clock((struct redwood_host_clock_patch *)data);
+ 	}
+ 	if (command != REDWOOD_AUDIO_SET_VOLUME) {
+ 		return ENOTTY;
+diff --git a/bsd/sys/redwood_audio.h b/bsd/sys/redwood_audio.h
+--- a/bsd/sys/redwood_audio.h
++++ b/bsd/sys/redwood_audio.h
+@@ -45,6 +45,15 @@
+ 	uint32_t reserved;
+ };
+ #define REDWOOD_AUDIO_PATCH_SWIFT_CLOCK _IOWR('r', 3, struct redwood_swift_clock_patch)
++
++struct redwood_host_clock_patch {
++	uint64_t address;               /* the double's address in the caller's space */
++	uint64_t expected;              /* its bits now (24000000.0) */
++	uint64_t replacement;           /* its bits after (19200000.0) */
++	uint32_t status;                /* 0 patched, 1 already, 3 unexpected value, 4 no page, 5 write failed */
++	uint32_t reserved;
++};
++#define REDWOOD_AUDIO_PATCH_HOST_CLOCK _IOWR('r', 4, struct redwood_host_clock_patch)
+ 
+ #ifdef KERNEL
+ #include <stdbool.h>
