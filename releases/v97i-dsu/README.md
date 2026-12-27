@@ -2,11 +2,11 @@
 
 适用于小米 15 `dada / SM8750` 和 iOS 26.6.2 `23G90`。
 
-源码仓库包含内核补丁、用户空间源码、Cryptex 处理脚本与校验工具。Release 附件包含现成的 DSU 系统卷、V97i RAM 盘和临时引导器。
+源码仓库包含内核补丁、用户空间源码、Cryptex 处理脚本与校验工具。此目录保存历史 DSU 归档格式。当前公开的 V97i 日用版附件没有完整系统卷。请先看[本地构建说明](../../docs/BUILD-23G90.md)。
 
 ## 下载与合并
 
-下载同一 Release 中全部 `dsu-system-template-23G90.gz.partNN`，放在同一目录执行
+仅在已有同一批全部 `dsu-system-template-23G90.gz.partNN` 时，将它们放在同一目录执行
 
 `python3 tools/assemble_v97i_dsu.py dsu-system-template-23G90.gz.part01`
 

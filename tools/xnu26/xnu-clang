@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+work=$(cd "$(dirname "$0")/.." && pwd)
+compiler=${DADA_XNU_CLANG:?}
+support=${XNUDEPS:?}
+linker=${LD64:?}
+args=()
+forced_headers=()
+compile=0
+assembly=0
+mode=gcc
+[[ ${0##*/} != *++ ]] || mode=g++
+for arg in "$@"; do
+    case "$arg" in
+        -c|-S) compile=1; args+=("$arg");;
+        *.s|*.S|-D__ASSEMBLER__|assembler|assembler-with-cpp) assembly=1; args+=("$arg");;
+        -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang|-fapple-kext-vtable-verify|-Wno-vla-cxx-extension|-Werror|-Werror=*|-Weverything|-pedantic-errors) ;;
+        -miphoneos-version-min=*) ;;
+        *) args+=("$arg");;
+    esac
+done
+resource=$("$compiler" -print-resource-dir)
+if [[ $compile == 1 && $assembly == 0 ]]; then
+    forced_headers=(-include "$work/bin/xnu-ptrauth-compat.h")
+fi
+exec "$compiler" "--driver-mode=$mode" -target arm64e-apple-ios26.0 --ld-path="$linker" -isystem "$resource/include" "${forced_headers[@]}" -include "$support/hostinc/xnu_clang_compat.h" -w "${args[@]}"

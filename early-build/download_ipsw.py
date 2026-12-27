@@ -30,7 +30,7 @@ def download(piece):
     error = None
     for attempt in range(4):
         try:
-            subprocess.run(['curl.exe', '-fSs', '--connect-timeout', '12', '--max-time', '180',
+            subprocess.run(['curl', '-fSs', '--connect-timeout', '12', '--max-time', '180',
                             '--range', f'{first}-{last}', '-D', str(head), '-o', str(part), URL],
                            check=True)
             if part.stat().st_size != last - first + 1 or expected not in head.read_text().lower().splitlines():
@@ -44,6 +44,7 @@ def download(piece):
 
 
 def main():
+    folder.mkdir(parents=True, exist_ok=True)
     if destination.is_file():
         with destination.open('rb') as file:
             if hashlib.file_digest(file, 'sha256').hexdigest() == SHA256:

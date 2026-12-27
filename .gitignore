@@ -7,6 +7,15 @@ logs*/
 *.bin
 *.img
 *.ipsw
+*.aea
+*.spool
+*.partial
+/firmware/
+/local-build/
+/keys/
+094-95416-090.txt
+094-97238-092.txt
+094-96450-093.txt
 *.dmg
 *.apfs
 *.ext4

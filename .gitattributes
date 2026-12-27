@@ -1,4 +1,5 @@
 /base-dada/** -text
 /current/** -text
 /tools/*.py text eol=lf
+/tools/xnu26/* text eol=lf
 /versions/dada-port97i/verified97i.json -text
