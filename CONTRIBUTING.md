@@ -41,6 +41,7 @@
 | --- | --- |
 | [1xmxl](https://github.com/1xmxl) | 仓库维护、V97i 基线与版本整合 |
 | [PdyLZY / SkyLZY-233](https://github.com/PdyLZY) | en3f 内核、audio21 源码和固件处理交接 |
-| [7Night-kqx](https://github.com/7Night-kqx)、[Kimi-2011](https://github.com/Kimi-2011)、[TUSB-5834](https://github.com/TUSB-5834) | 协作成员，具体分工见各自认领的任务 |
+| [@hazuk1 / Kimi-2011](https://github.com/Kimi-2011) | `fix4`→`fix42` 源码交接：CPU/GPU 异构调度与温控、`dadascan_dd` 动态零拷贝与 `fix41` 相机电源域修复、自动 `oem stop` 回 `fastboot`、USB 超时 `IOKit` 诊断、蜂窝 `ipa-flush`、用户态稳定性与 Safari/WebKit 定位（见 [contrib/kimi-fix41-42](contrib/kimi-fix41-42/README.md)） |
+| [7Night-kqx](https://github.com/7Night-kqx)、[TUSB-5834](https://github.com/TUSB-5834) | 协作成员，具体分工见各自认领的任务 |
 
 欢迎在 PR 中补充署名、测试记录和上游链接。项目来源见 [NOTICE](base-dada/NOTICE.md) 和[上游许可](notices)。
