@@ -1,0 +1,181 @@
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -260,6 +260,13 @@
+ static void fbVsyncKickAsync(void);
+ extern "C" uint64_t redwood_touch_last;
+ extern "C" bool hakios_dada_panel_is_off(void);
++#include "DadaFrameIntervals.h"
++extern "C" bool hakios_dada_dd_ready(void);
++extern "C" bool hakios_dada_dd_show(const void *pixels, uint32_t stride, uint32_t w, uint32_t h);
++static TUNABLE(uint32_t, gDdHold2, "dadascan_dd_hold2", 1);
++static TUNABLE(uint32_t, gDadaFrameStats, "dada_framestats", 0);
++static void surfaceMemoryWriteBack(const void * from, vm_size_t bytes);
++static void MiniIOSurfaceFlushPixels(MiniIOSurface * surface);
+ extern "C" uint64_t redwood_touch_activity;
+ /*
+  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
+@@ -699,6 +706,29 @@
+ 	bool            fScan;
+ 	uint32_t        fScanShown, fScanCopied, fScanZcShown, fScanZcPipeFlips;
+ 	MiniIOSurface * fScanLiveSurface;
++	MiniIOSurface * fDdHold2Surf;
++	DadaFrameIntervals fIntervals;
++	void releaseHold2() {
++		if (fDdHold2Surf != NULL) {
++			MiniIOSurfaceSetKernelUse(fDdHold2Surf, -1);
++			MiniIOSurfaceDrop(fDdHold2Surf);
++			fDdHold2Surf = NULL;
++		}
++	}
++	bool countSubmission() {
++		++fScanShown;
++		if (gDadaFrameStats) {
++			uint64_t ns = 0;
++			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++			fIntervals.sample(ns, NSEC_PER_SEC / refreshHz());
++			if (fScanShown % 600u == 1u && fScanShown > 1u) {
++				const uint32_t *b = fIntervals.bins;
++				IOLog("dada: scan intervals hz=%u shown=%u bins=%u,%u,%u,%u,%u,%u gaps=%u\\n",
++				    refreshHz(), fScanShown, b[0], b[1], b[2], b[3], b[4], b[5], fIntervals.gaps);
++			}
++		}
++		return fScanShown % 600u == 1u;
++	}
+ 	MiniIOSurface * fScanRetiringSurface;
+ 	MiniIOSurface * fScanDeferred;
+ 	uint32_t        fScanDeferredCount;
+@@ -2030,6 +2060,96 @@
+ 	(void) src;
+ 	(void) dst;
+ 	if (s->info.bytesPerElement != 4 || s->info.planeCount != 0 || s->info.width != fWidth || s->info.height != fHeight) return false;
++	if (s->info.pixelFormat == 0x42475241u && hakios_dada_dd_ready() && s->pixels() != NULL &&
++	    s->info.bytesPerRow >= fWidth * 4u &&
++	    (uint64_t)s->info.offset + (uint64_t)s->info.bytesPerRow * s->info.height <= s->info.allocSize) {
++		if (!drainScanRetire()) return -1;
++		uint64_t flipBegan = mach_absolute_time();
++		if (fIsland.h != 0 && s->info.height >= (uint32_t)(fIsland.y0 + fIsland.h) &&
++		    s->info.width >= (uint32_t)(fIsland.x0 + fIsland.w) &&
++		    s->info.bytesPerRow >= (uint32_t)(fIsland.x0 + fIsland.w) * 4u) {
++			uint8_t * base = s->pixels();
++			for (int32_t y = fIsland.y0; y < fIsland.y0 + fIsland.h; y++) {
++				fb_island_row_zc(&fIsland, y, (uint32_t *)(void *)(base + (size_t)y * s->info.bytesPerRow), false);
++			}
++			surfaceMemoryWriteBack(base + (size_t)fIsland.y0 * s->info.bytesPerRow,
++			    (size_t)fIsland.h * s->info.bytesPerRow);
++		}
++		if (__atomic_load_n(&s->drawn, __ATOMIC_ACQUIRE) == 0u) {
++			MiniIOSurfaceFlushPixels(s);
++		}
++		MiniIOSurface * held = NULL;
++		if (fScanLiveSurface != s) {
++			held = MiniIOSurfaceCopy(s->sid);
++			if (held != s) {
++				if (held != NULL) MiniIOSurfaceDrop(held);
++				return -1;
++			}
++			MiniIOSurfaceSetKernelUse(held, 1);
++		}
++		if (!fGraphics) {
++			PE_initialize_console(NULL, kPEGraphicsMode);
++			fGraphics = true;
++		}
++		if (!hakios_dada_dd_show(s->pixels(), s->info.bytesPerRow, s->info.width, s->info.height)) {
++			if (held != NULL) {
++				MiniIOSurfaceSetKernelUse(held, -1);
++				MiniIOSurfaceDrop(held);
++			}
++			/* fall through to splash ring seamlessly */
++		} else {
++			fScanCopying += mach_absolute_time() - flipBegan;
++			MiniIOSurface * prev = NULL;
++			if (held != NULL) {
++				prev = fScanLiveSurface;
++				fScanLiveSurface = held;
++			}
++			MiniIOSurface * retire = prev;
++			if (gDdHold2 != 0u && prev != NULL) {
++				retire = fDdHold2Surf;
++				fDdHold2Surf = prev;
++			}
++			if (fRetireStarted) {
++				IOLockLock(fRetireLock);
++				fScanRetiringSurface = retire;
++				fRetiringID = swapID;
++				*pending = true;
++				fRetireGen++;
++				IOLockWakeup(fRetireLock, &fRetireGen, true);
++				IOLockUnlock(fRetireLock);
++				fScanZcPipeFlips++;
++			} else if (retire != NULL) {
++				uint64_t latchBegan = mach_absolute_time();
++				bool latched = hakios_dada_scanout_wait_latch(12000);
++				__atomic_fetch_add(&fScanZcLatchWait, mach_absolute_time() - latchBegan, __ATOMIC_RELAXED);
++				if (latched) {
++					MiniIOSurfaceSetKernelUse(retire, -1);
++					MiniIOSurfaceDrop(retire);
++				} else {
++					fScanDeferred = retire;
++				}
++			}
++			for (auto &slot : gScanoutRows) slot.height = 0;
++			fScanZcShown++;
++			if (countSubmission()) {
++				uint64_t latchNanos = 0, pipeWaitNanos = 0;
++				absolutetime_to_nanoseconds(fScanCopying, &nanos);
++				absolutetime_to_nanoseconds(__atomic_load_n(&fScanZcLatchWait, __ATOMIC_RELAXED), &latchNanos);
++				absolutetime_to_nanoseconds(fScanZcPipeWait, &pipeWaitNanos);
++				IOLog("MiniIOMobileFramebuffer: %u frames shown (%u zero-copy, pipe %u), %llu us avg (latch %llu us, pipe_wait %llu us, surface %u, %u bytes/row)\n",
++				    fScanShown, fScanZcShown, fScanZcPipeFlips, nanos / fScanShown / NSEC_PER_USEC,
++				    fScanZcShown != 0 ? latchNanos / fScanZcShown / NSEC_PER_USEC : 0ULL,
++				    fScanZcPipeFlips != 0 ? pipeWaitNanos / fScanZcPipeFlips / NSEC_PER_USEC : 0ULL,
++				    s->sid, s->info.bytesPerRow);
++			}
++			return true;
++		}
++	}
++	/* Retire the extra reference only after the last dynamic flip latched. */
++	if (fDdHold2Surf != NULL) {
++		if (!drainScanRetire() || !hakios_dada_scanout_wait_latch(20000)) return -1;
++		releaseHold2();
++	}
+ 	if (s->splashSlot >= 0) {
+ 		const bool pipeWanted = (gScanZcPipe == 1u) || (gScanZcPipe >= 2u && hakios_dada_scanout_zc_slot_count() >= 3u);
+ 		const bool usePipe = fRetireStarted && pipeWanted;
+@@ -2095,7 +2215,7 @@
+ 		}
+ 		for (auto &slot : gScanoutRows) slot.height = 0;
+ 		fScanZcShown++;
+-		if (++fScanShown % 600 == 1) {
++		if (countSubmission()) {
+ 			uint64_t latchNanos = 0, pipeWaitNanos = 0;
+ 			absolutetime_to_nanoseconds(fScanCopying, &nanos);
+ 			absolutetime_to_nanoseconds(__atomic_load_n(&fScanZcLatchWait, __ATOMIC_RELAXED), &latchNanos);
+@@ -2212,7 +2332,7 @@
+ 		fScanDeferred = fScanLiveSurface;
+ 		fScanLiveSurface = NULL;
+ 	}
+-	if (++fScanShown % 600 == 1) {
++	if (countSubmission()) {
+ 		absolutetime_to_nanoseconds(fScanCopying, &nanos);
+ 		IOLog("MiniIOMobileFramebuffer: %u frames shown from the display's buffers, %llu us a copy (surface %u, %u bytes a "
+ 		    "row)\n", fScanShown, nanos / fScanShown / NSEC_PER_USEC, s->sid, s->info.bytesPerRow);
+@@ -2463,6 +2583,7 @@
+ 			IOLockUnlock(fLock);
+ 			return;
+ 		}
++		if (fScan) releaseHold2();
+ 		if (fScan && !hakios_dada_scanout_hold_panel()) {
+ 			/* Never compose over a live IOSurface. Single-plane mode normally submits a full frame. */
+ 			if (++fPanelBusy == 1u || (fPanelBusy & 127u) == 0u)
+@@ -2609,7 +2730,10 @@
+ 
+ 	if (fb != NULL && fb->fScan) {
+ 		IOLockLock(fb->fLock);
+-		if (fb->drainScanRetire()) hakios_dada_scanout_end(fb->fBase, fb->fRowBytes);
++		if (fb->drainScanRetire()) {
++			if (fb->fDdHold2Surf != NULL && hakios_dada_scanout_wait_latch(40000)) fb->releaseHold2();
++			hakios_dada_scanout_end(fb->fBase, fb->fRowBytes);
++		}
+ 		fb->fScan = false;
+ 		IOLockUnlock(fb->fLock);
+ 	}

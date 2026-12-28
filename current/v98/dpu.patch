@@ -1,0 +1,381 @@
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -32,6 +32,8 @@
+ #include <pexpert/pexpert.h>
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include <vm/vm_kern_xnu.h>
++extern uint64_t kvtophys(vm_offset_t va);
+ 
+ #define say(...) redwood_tl("ddpu: " __VA_ARGS__)
+ extern void redwood_tl(const char *format, ...) __printflike(1, 2);
+@@ -366,6 +368,345 @@
+ 	__atomic_store_n(&sc.on_panel, true, __ATOMIC_RELEASE);
+ }
+ 
++
++static TUNABLE(uint32_t, scan_dd_cfg, "dadascan_dd", 0);
++static TUNABLE(uint32_t, scan_dd_wb, "dadascan_dd_wb", 0);
++static TUNABLE(uint32_t, scan_dd_flush, "dadascan_dd_flush", 0);
++
++#define DD_SMMU_PHYS      0x15000000UL
++#define DD_SMMU_SIZE      0x100000UL
++#define DD_PG             0x1000u
++#define DD_NPG            128u
++#define DD_CB             2u
++#define DD_IOVA_BASE      0x40000000ULL
++#define DD_SLOTS          6u
++#define DD_SLOT_BYTES     (16u * 1024u * 1024u)   /* 16 MiB per slot (8 x 2 MiB L3 tables) */
++#define DD_SLOT_TABLES    (DD_SLOT_BYTES >> 21)   /* 8 L3 tables per slot */
++#define DD_TABLES         (2u + DD_SLOTS * DD_SLOT_TABLES) /* 50 pages = 200 KB */
++#define DD_ATTR_NC        ((1ULL << 10) | (3ULL << 8) | (1ULL << 6) | (0ULL << 2)) /* AF | ISH | AP=RW | MAIR0[0]=NC */
++#define DD_ATTR_WB        ((1ULL << 10) | (3ULL << 8) | (1ULL << 6) | (1ULL << 2)) /* AF | ISH | AP=RW | MAIR0[1]=WB */
++
++static struct {
++	bool ready, faulted;
++	vm_offset_t smmu, gr1, cb;
++	uint32_t old_sctlr, old_tcr2, old_tcr, old_ttbr0_lo, old_ttbr0_hi, old_mair0, old_cbar, old_cba2r;
++	vm_offset_t tables;
++	uint32_t old_ttbr1_lo, old_ttbr1_hi, old_mair1;
++	uint64_t table_pa[DD_TABLES];
++	struct {
++		const void *key;
++		uint32_t bytes;
++		uint32_t pages;
++		uint64_t used;
++		uint64_t pa_chk[4];
++	} slot[DD_SLOTS];
++	uint64_t shows, hits, remaps, tlb_flushes;
++	uint64_t map_ticks, flush_ticks, clean_ticks;
++	uint32_t last_iova;
++} dd;
++
++static inline uint64_t *
++dd_tbl(unsigned idx)
++{
++	return (uint64_t *)(dd.tables + (vm_offset_t)idx * 4096u);
++}
++
++static void
++dd_clean(const void *ptr, size_t len)
++{
++	uintptr_t p = (uintptr_t)ptr & ~(uintptr_t)63u;
++	uintptr_t end = (uintptr_t)ptr + len;
++	for (; p < end; p += 64u) {
++		__asm__ volatile ("dc cvac, %0" :: "r" (p) : "memory");
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++static void
++dd_tlb_flush(void)
++{
++	wr(dd.cb + 0x610u, DD_CB); /* TLBIASID */
++	wr(dd.cb + 0x7f0u, 1u);    /* TLBSYNC */
++	for (unsigned i = 0; i < 1000u && (rd(dd.cb + 0x7f4u) & 1u); i++) delay(10);
++	dd.tlb_flushes++;
++}
++
++static void
++dd_restore_cb(void)
++{
++	if (dd.cb == 0 || dd.gr1 == 0) return;
++	wr(dd.cb + 0x00u, 0u);
++	wr(dd.cb + 0x58u, 0xc00001feu);
++	dd_tlb_flush();
++	wr(dd.gr1 + 0x800u + 4u * DD_CB, dd.old_cba2r);
++	wr(dd.gr1 + 4u * DD_CB, dd.old_cbar);
++	wr(dd.cb + 0x10u, dd.old_tcr2);
++	wr(dd.cb + 0x30u, dd.old_tcr);
++	wr(dd.cb + 0x20u, dd.old_ttbr0_lo);
++	wr(dd.cb + 0x24u, dd.old_ttbr0_hi);
++	wr(dd.cb + 0x28u, dd.old_ttbr1_lo);
++	wr(dd.cb + 0x2cu, dd.old_ttbr1_hi);
++	wr(dd.cb + 0x3cu, dd.old_mair1);
++	wr(dd.cb + 0x38u, dd.old_mair0);
++	wr(dd.cb + 0x00u, dd.old_sctlr);
++}
++
++static void
++dd_disable_on_fault(const char *why)
++{
++	uint32_t fsr = rd(dd.cb + 0x58u);
++	uint32_t far_lo = rd(dd.cb + 0x60u);
++	uint32_t far_hi = rd(dd.cb + 0x64u);
++	uint32_t fsynr = rd(dd.cb + 0x68u);
++	uint32_t sgfsr = rd(dd.smmu + 0x48u);
++	say("dd: DISABLED (%s) FSR=%08x FAR=%08x%08x FSYNR0=%08x SGFSR=%08x — falling back to splash ring\n",
++	    why, fsr, far_hi, far_lo, fsynr, sgfsr);
++	dd.ready = false;
++	dd.faulted = true;
++	pipes_to_panel();
++	(void)await_scanout_flush(20000);
++	dd_restore_cb();
++	sc.shown = -1;
++	__atomic_store_n(&sc.on_panel, true, __ATOMIC_RELEASE);
++}
++
++static bool
++dd_init(void)
++{
++	if (dd.ready) return true;
++	if (dd.faulted || !scan_dd_cfg || sc.ctl == ~0u || sc.intf == 0u || sc.pipes == 0u) return false;
++	if (!dd.smmu) dd.smmu = ml_io_map(DD_SMMU_PHYS, DD_SMMU_SIZE);
++	if (dd.smmu == 0) {
++		say("dd: map 0x15000000 failed\n");
++		return false;
++	}
++	dd.gr1 = dd.smmu + DD_PG;
++	dd.cb = dd.smmu + (DD_NPG + DD_CB) * DD_PG;
++
++	dd.old_sctlr = rd(dd.cb + 0x00u);
++	dd.old_tcr2 = rd(dd.cb + 0x10u);
++	dd.old_ttbr0_lo = rd(dd.cb + 0x20u);
++	dd.old_ttbr0_hi = rd(dd.cb + 0x24u);
++	dd.old_tcr = rd(dd.cb + 0x30u);
++	dd.old_ttbr1_lo = rd(dd.cb + 0x28u);
++	dd.old_ttbr1_hi = rd(dd.cb + 0x2cu);
++	dd.old_mair1 = rd(dd.cb + 0x3cu);
++	dd.old_mair0 = rd(dd.cb + 0x38u);
++	dd.old_cbar = rd(dd.gr1 + 4u * DD_CB);
++	dd.old_cba2r = rd(dd.gr1 + 0x800u + 4u * DD_CB);
++
++	if (!dd.tables && kmem_alloc(kernel_map, &dd.tables, DD_TABLES * 4096u, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++		say("dd: kmem_alloc %u pages failed\n", DD_TABLES);
++		return false;
++	}
++	bzero(dd.slot, sizeof(dd.slot));
++	bzero((void *)dd.tables, DD_TABLES * 4096u);
++	for (unsigned n = 0; n < DD_TABLES; n++) {
++		dd.table_pa[n] = kvtophys(dd.tables + (vm_offset_t)n * 4096u);
++		if (dd.table_pa[n] == 0) {
++			say("dd: kvtophys failed on table %u\n", n);
++			return false;
++		}
++	}
++	/* L1: 0..64 GiB 1:1 1 GiB blocks (NC), except entry 1 (1..2 GiB) -> L2 */
++	for (uint64_t i = 0; i < 64u; i++) {
++		dd_tbl(0)[i] = (i << 30) | DD_ATTR_NC | 1ULL;
++	}
++	dd_tbl(0)[1] = dd.table_pa[1] | 3ULL;
++	/* L2: 1..2 GiB 1:1 2 MiB blocks, except 0x40000000..0x45ffffff (6 x 16 MiB) -> L3 */
++	for (uint64_t i = 0; i < 512u; i++) {
++		uint64_t iova = (1ULL << 30) + (i << 21);
++		if (iova >= DD_IOVA_BASE && iova < DD_IOVA_BASE + (uint64_t)DD_SLOTS * DD_SLOT_BYTES) {
++			unsigned l3_idx = 2u + (unsigned)((iova - DD_IOVA_BASE) >> 21);
++			dd_tbl(1)[i] = dd.table_pa[l3_idx] | 3ULL;
++		} else {
++			dd_tbl(1)[i] = iova | DD_ATTR_NC | 1ULL;
++		}
++	}
++	dd_clean((const void *)dd.tables, DD_TABLES * 4096u);
++
++	uint64_t root = dd.table_pa[0] | ((uint64_t)DD_CB << 48);
++	const uint32_t cbar_s1 = (1u << 16) | (3u << 8) | (0xfu << 12); /* 0x1f300 */
++	const uint32_t tcr2_val = 2u | (1u << 4) | (7u << 15);           /* 40-bit PA, ASID16, SEP=7 */
++	const uint32_t tcr_val = 25u | (1u << 8) | (1u << 10) | (3u << 12) | (1u << 23);
++	const uint32_t sctlr_on = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5) | (1u << 8) | (1u << 12);
++
++	wr(dd.cb + 0x00u, 0u);
++	wr(dd.gr1 + 0x800u + 4u * DD_CB, 1u);
++	wr(dd.gr1 + 4u * DD_CB, cbar_s1);
++	wr(dd.cb + 0x10u, tcr2_val);
++	wr(dd.cb + 0x30u, tcr_val);
++	wr(dd.cb + 0x20u, (uint32_t)root);
++	wr(dd.cb + 0x24u, (uint32_t)(root >> 32));
++	wr(dd.cb + 0x28u, 0u);
++	wr(dd.cb + 0x2cu, 0u);
++	wr(dd.cb + 0x38u, 0xf404ff44u);
++	wr(dd.cb + 0x3cu, 0u);
++	wr(dd.cb + 0x58u, 0xc00001feu);
++	dd_tlb_flush();
++	wr(dd.cb + 0x00u, sctlr_on);
++
++	uint32_t rb_sctlr = rd(dd.cb + 0x00u);
++	uint32_t f0 = dpu(INTF(sc.intf) + INTF_FRAME_COUNT);
++	IOSleep(30);
++	uint32_t f1 = dpu(INTF(sc.intf) + INTF_FRAME_COUNT);
++	uint32_t fsr = rd(dd.cb + 0x58u);
++	uint32_t sgfsr = rd(dd.smmu + 0x48u);
++	if (!(rb_sctlr & 1u) || (fsr & 0x1feu) != 0u || sgfsr != 0u || f1 == f0) {
++		say("dd: init failed sctlr=%08x FSR=%08x SGFSR=%08x frames=+%u\n", rb_sctlr, fsr, sgfsr, f1 - f0);
++		dd_restore_cb();
++		return false;
++	}
++	dd.ready = true;
++	say("dd: READY! 6-slot dynamic SMMU zero-copy ON (cb=%u, wb=%u, flush=%u, IOVA %#llx..%#llx, sctlr=%08x, FSR=%08x, frames=+%u)\n",
++	    DD_CB, scan_dd_wb ? 1u : 0u, scan_dd_flush ? 1u : 0u, (unsigned long long)DD_IOVA_BASE,
++	    (unsigned long long)(DD_IOVA_BASE + (uint64_t)DD_SLOTS * DD_SLOT_BYTES),
++	    rb_sctlr, fsr, f1 - f0);
++	return true;
++}
++
++static uint32_t
++dd_map(const void *pixels, uint32_t bytes)
++{
++	uintptr_t first = (uintptr_t)pixels & ~(uintptr_t)0xfffu;
++	uint32_t pages = (uint32_t)(((uintptr_t)pixels + bytes - first + 0xfffu) >> 12);
++	if (pages == 0u || pages > (DD_SLOT_BYTES >> 12)) return 0u;
++
++	uint64_t now = mach_absolute_time();
++	unsigned s = DD_SLOTS, oldest = 0;
++	for (unsigned i = 0; i < DD_SLOTS; i++) {
++		if (dd.slot[i].key == pixels && dd.slot[i].bytes == bytes) s = i;
++		if (dd.slot[i].used < dd.slot[oldest].used) oldest = i;
++	}
++	uint32_t chk_idx[4] = { 0u, pages / 3u, (pages * 2u) / 3u, pages - 1u };
++	if (s != DD_SLOTS && dd.slot[s].pages == pages) {
++		bool fast_ok = true;
++		for (unsigned k = 0; k < 4u; k++) {
++			uint64_t pa = kvtophys((vm_offset_t)(first + ((uintptr_t)chk_idx[k] << 12)));
++			if (pa == 0 || (pa & ~0xfffULL) != dd.slot[s].pa_chk[k]) {
++				fast_ok = false;
++				break;
++			}
++		}
++		if (fast_ok) {
++			dd.slot[s].used = now;
++			dd.hits++;
++			return (uint32_t)(DD_IOVA_BASE + (uint64_t)s * DD_SLOT_BYTES + ((uintptr_t)pixels & 0xfffu));
++		}
++	}
++	if (s == DD_SLOTS) s = oldest;
++	/* Do not publish an incomplete translation after a failed page lookup. */
++	dd.slot[s].key = NULL;
++	dd.remaps++;
++	bool changed = false;
++	for (uint32_t p = 0; p < pages; p++) {
++		uint64_t pa = kvtophys((vm_offset_t)(first + ((uintptr_t)p << 12)));
++		if (pa == 0) {
++			if (changed) {
++				dd_clean((const void *)dd_tbl(2u + s * DD_SLOT_TABLES), DD_SLOT_TABLES * 4096u);
++				dd_tlb_flush();
++			}
++			return 0u;
++		}
++		uint64_t pa_pg = pa & ~0xfffULL;
++		for (unsigned k = 0; k < 4u; k++) {
++			if (p == chk_idx[k]) dd.slot[s].pa_chk[k] = pa_pg;
++		}
++		volatile uint64_t *entry = &dd_tbl(2u + s * DD_SLOT_TABLES + (p >> 9))[p & 511u];
++		uint64_t want = pa_pg | (scan_dd_wb ? DD_ATTR_WB : DD_ATTR_NC) | 3ULL;
++		if (*entry != want) {
++			*entry = want;
++			changed = true;
++		}
++	}
++	if (changed) {
++		dd_clean((const void *)dd_tbl(2u + s * DD_SLOT_TABLES), DD_SLOT_TABLES * 4096u);
++		dd_tlb_flush();
++	}
++	dd.slot[s].bytes = bytes;
++	dd.slot[s].pages = pages;
++	dd.slot[s].used = now;
++	dd.slot[s].key = pixels;
++	return (uint32_t)(DD_IOVA_BASE + (uint64_t)s * DD_SLOT_BYTES + ((uintptr_t)pixels & 0xfffu));
++}
++
++bool hakios_dada_dd_ready(void);
++bool
++hakios_dada_dd_ready(void)
++{
++	return dd.ready && !dd.faulted && sc.ready;
++}
++
++bool hakios_dada_dd_show(const void *pixels, uint32_t stride, uint32_t w, uint32_t h);
++bool
++hakios_dada_dd_show(const void *pixels, uint32_t stride, uint32_t w, uint32_t h)
++{
++	if (!dd.ready || dd.faulted || !sc.ready || pixels == NULL || stride == 0u || w == 0u || h == 0u) return false;
++	int32_t cx = ((int32_t)w - (int32_t)sc.panel_w) / 2;
++	if (cx < 0) return false;
++	if (stride > 0xffffu || w > stride / 4u || h > DD_SLOT_BYTES / stride) return false;
++	uint32_t bytes = stride * h;
++	if (bytes > DD_SLOT_BYTES - ((uintptr_t)pixels & 0xfffu)) return false;
++	if (scan_dd_flush && !scan_dd_wb) {
++		uint64_t tc0 = mach_absolute_time();
++		dd_clean(pixels, bytes);
++		dd.clean_ticks += mach_absolute_time() - tc0;
++	}
++	uint64_t t0 = mach_absolute_time();
++	uint32_t iova = dd_map(pixels, bytes);
++	uint64_t t1 = mach_absolute_time();
++	dd.map_ticks += t1 - t0;
++	if (iova == 0u) return false;
++	if (!await_scanout_flush(20000)) return false;
++	dd.flush_ticks += mach_absolute_time() - t1;
++	uint32_t sy = h > sc.panel_h ? (h - sc.panel_h) / 2 : 0;
++	uint32_t rows = MIN(h, sc.panel_h);
++	uint32_t dy = h < sc.panel_h ? (sc.panel_h - h) / 2 : 0;
++	__builtin_arm_dsb(0xf);
++	for (unsigned p = 0; p < PIPES; p++) {
++		vm_offset_t b = sc.mdss + MDP + sspp[p].base;
++		if (!(sc.pipes & (1u << p))) continue;
++		uint32_t sx = (sc.saved[p][1] & 0xffffu) + (uint32_t)cx;
++		uint32_t sw = sc.saved[p][0] & 0xffffu;
++		uint32_t ox = sc.saved[p][3] & 0xffffu;
++		uint32_t oy = (sc.saved[p][3] >> 16) + dy;
++		wr(b + SSPP_SRC0_ADDR, iova);
++		wr(b + SSPP_YSTRIDE0, stride & 0xffffu);
++		wr(b + SSPP_SRC_SIZE, (rows << 16) | sw);
++		wr(b + SSPP_SRC_XY, (sy << 16) | sx);
++		wr(b + SSPP_OUT_SIZE, (rows << 16) | sw);
++		wr(b + SSPP_OUT_XY, (oy << 16) | ox);
++	}
++	kick();
++	sc.stride = stride; sc.w = w; sc.h = h;
++	__atomic_store_n(&sc.on_panel, false, __ATOMIC_RELEASE);
++	__atomic_store_n(&sc.shown, -1, __ATOMIC_RELEASE);
++	sc.after_latch = 0;
++	__atomic_store_n(&sc.pending, true, __ATOMIC_RELEASE);
++	dd.shows++;
++	dd.last_iova = iova;
++	if (dd.shows <= 8u || (dd.shows & 255u) == 1u) {
++		uint32_t fsr = rd(dd.cb + 0x58u);
++		uint32_t sgfsr = rd(dd.smmu + 0x48u);
++		if ((fsr & 0x1feu) != 0u || sgfsr != 0u) {
++			dd_disable_on_fault("SMMU fault after flip");
++			return false;
++		}
++		if (dd.shows == 1u || (dd.shows & 511u) == 1u) {
++			uint32_t kick_line = sc.intf != 0u ? dpu(INTF(sc.intf) + INTF_LINE_COUNT) : 0u;
++			uint64_t map_ns = 0, flush_ns = 0, clean_ns = 0;
++			absolutetime_to_nanoseconds(dd.map_ticks, &map_ns);
++			absolutetime_to_nanoseconds(dd.flush_ticks, &flush_ns);
++			absolutetime_to_nanoseconds(dd.clean_ticks, &clean_ns);
++			say("dd: %llu dynamic ZC frames (hits=%llu remaps=%llu tlb=%llu clean_avg=%llu us map_avg=%llu us flush_avg=%llu us wb=%u line=%u last_iova=%#x FSR=%08x SGFSR=%08x)\n",
++			    dd.shows, dd.hits, dd.remaps, dd.tlb_flushes,
++			    clean_ns / dd.shows / 1000ULL, map_ns / dd.shows / 1000ULL, flush_ns / dd.shows / 1000ULL,
++			    scan_dd_wb ? 1u : 0u, kick_line, iova, fsr, sgfsr);
++		}
++	}
++	return true;
++}
++
+ int hakios_dada_scanout_init(uint64_t fb, uint32_t panel_w, uint32_t panel_h, uint32_t row_bytes, uint32_t frame_bytes);
+ int
+ hakios_dada_scanout_init(uint64_t fb, uint32_t panel_w, uint32_t panel_h, uint32_t row_bytes, uint32_t frame_bytes)
+@@ -486,6 +827,7 @@
+ 	if (sc.zc_slots == 3u && !hakios_dada_scanout_hold_panel()) return -1;
+ 	sc.after_latch = sc.display_owned;
+ 	sc.ready = true;
++	(void)dd_init();
+ 	return 0;
+ }
+ 
+@@ -693,6 +1035,15 @@
+ void
+ hakios_dada_scanout_end(uint8_t *fb, uint32_t row_bytes)
+ {
++	if (dd.ready) {
++		pipes_to_panel();
++		(void)await_scanout_flush(40000);
++		dd.ready = false;
++		dd_restore_cb();
++		__atomic_store_n(&sc.on_panel, true, __ATOMIC_RELEASE);
++		say("dd: restored cb=2 on exit (%llu dynamic ZC frames, remaps=%llu)\n", dd.shows, dd.remaps);
++		return;
++	}
+ 	if (!sc.ready || !await_scanout_flush(40000) || sc.on_panel || sc.shown < 0) {
+ 		return;
+ 	}

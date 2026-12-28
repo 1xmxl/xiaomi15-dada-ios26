@@ -1,0 +1,11 @@
+--- a/bsd/dev/hakios_dada_wifi.c
++++ b/bsd/dev/hakios_dada_wifi.c
+@@ -3891,7 +3891,7 @@
+ 		if ((nw_wifi_stats.stage >= 6u || nw_wifi_stats.last_err != 0 || i >= 4000u) && __atomic_load_n(&hakios_dada_wifi_init_active, __ATOMIC_RELAXED) != 0u) {
+ 			__atomic_store_n(&hakios_dada_wifi_init_active, 0u, __ATOMIC_RELEASE);
+ 		}
+-		if (nw_wifi_stats.stage != stage_was || nw_wifi_stats.scans != scans_was || (quiet % 1500) == 1499) {
++		if (nw_wifi_stats.stage != stage_was || nw_wifi_stats.scans != scans_was || (quiet % 15000) == 14999) {
+ 			say("ath12k: stage %u, scans %u, networks seen %u, error %d; where %llu/%#llx depth %llu\n",
+ 			    nw_wifi_stats.stage, nw_wifi_stats.scans, nw_wifi_stats.bss_seen, nw_wifi_stats.last_err,
+ 			    nw_wifi_where[0], nw_wifi_where[1], nw_wifi_where[2]);

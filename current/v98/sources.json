@@ -1,0 +1,7 @@
+{
+  "iokit/Kernel/MiniIOMobileFramebuffer.cpp": "b693f149df6f85e1bfc024db5ba19ea0d4b35b7ce3fc3d23a45630daf87b9dd9",
+  "bsd/dev/hakios_dada_dpu.c": "d2661e293978d1f0a1e397282e298223c2653cc33aca979b152c68b8ea0b6570",
+  "bsd/dev/hakios_ipa_v55.c": "f362403da25008d0be3ea503bf8a68afc4f621d521b3361378cca38963cf7ce1",
+  "bsd/dev/hakios_dada_wifi.c": "898f91c668880de5cb15e41042c8899f1a5f13ca5526aa5265c1766c16a9dc1e",
+  "iokit/Kernel/DadaFrameIntervals.h": "9d399b2fd27e0fedc917e8dfb5b457c7f24880e14a7c44c9d93a2d16ef54a4e4"
+}

@@ -1,0 +1,11 @@
+Android Code
+Copyright 2005-2008 The Android Open Source Project
+Copyright (C) 2012 The Android Open Source Project
+
+This product includes software developed as part of
+The Android Open Source Project (http://source.android.com).
+
+current/v98/DadaFrameIntervals.h adapts FrameTracker::updateStatsLocked
+from services/surfaceflinger/FrameTracker.cpp at LineageOS/android_frameworks_native
+commit cff66a74a4940821634fa4a07b3e6da550a41076.
+See FrameTracker-Apache-2.0.txt.
