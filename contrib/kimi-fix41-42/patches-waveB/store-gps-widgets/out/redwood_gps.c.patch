@@ -1,0 +1,58 @@
+--- a/redwood_gps.c
++++ b/redwood_gps.c
+@@ -534,6 +534,38 @@
+ 	return gps_qmi_finish_req(out, pos, txn, RW_GPS_LOC_REG_EVENTS);
+ }
+ 
++/*
++ * Wave B fallback encoder for QMI_LOC 0x0021 REG_EVENTS.
++ * HyperOS GNSS service (pandora-ios mpss.c / gnsscap1) rejects mask-only
++ * REG_EVENTS with QMI error 48 (INVALID_ARG) unless these three optional
++ * client-registration TLVs are present:
++ *   TLV 0x10: "MHAL" (4 bytes)
++ *   TLV 0x11: u32 LE 1
++ *   TLV 0x12: u8 0
++ * Total encoded size: 7 + 11 + 7 + 7 + 4 = 36 bytes (fits RW_GPS_MAX_QMI_REQ).
++ */
++static uint32_t
++gps_encode_reg_events_mhal_req(uint8_t *out, uint32_t cap, uint16_t txn, uint64_t event_mask)
++{
++	static const uint8_t client_name[4] = { 'M', 'H', 'A', 'L' };
++	static const uint8_t client_id_le[4] = { 1u, 0u, 0u, 0u };
++	static const uint8_t client_flag = 0u;
++	uint32_t pos = RW_GPS_QMI_HDR_LEN;
++	uint8_t mask_le[8];
++
++	if (out == NULL || cap < RW_GPS_QMI_HDR_LEN + 29u) {
++		return 0u;
++	}
++	gps_wr64(mask_le, event_mask);
++	if (!gps_qmi_tlv_put(out, cap, &pos, 0x01u, mask_le, sizeof(mask_le)) ||
++	    !gps_qmi_tlv_put(out, cap, &pos, 0x10u, client_name, sizeof(client_name)) ||
++	    !gps_qmi_tlv_put(out, cap, &pos, 0x11u, client_id_le, sizeof(client_id_le)) ||
++	    !gps_qmi_tlv_put(out, cap, &pos, 0x12u, &client_flag, 1u)) {
++		return 0u;
++	}
++	return gps_qmi_finish_req(out, pos, txn, RW_GPS_LOC_REG_EVENTS);
++}
++
+ uint32_t
+ rw_gps_encode_start_req_ex(uint8_t *out, uint32_t cap, uint16_t txn, uint8_t session_id,
+     uint32_t recurrence, uint32_t accuracy_level, uint32_t intermediate_state, uint32_t min_interval_ms)
+@@ -2319,9 +2351,13 @@
+ 	if (st == NULL || tx_fn == NULL || !st->loc_found) {
+ 		return ENOTCONN;
+ 	}
+-	uint64_t evt_mask = st->reg_events_fallback ?
+-	    RW_GPS_LOC_EVT_STAGE2_CORE : RW_GPS_LOC_EVT_STAGE2_DEFAULT;
+-	len = rw_gps_encode_reg_events_req(pkt, sizeof(pkt), gps_alloc_txn(st), evt_mask);
++	if (st->reg_events_fallback) {
++		len = gps_encode_reg_events_mhal_req(pkt, sizeof(pkt), gps_alloc_txn(st),
++		    RW_GPS_LOC_EVT_STAGE2_CORE);
++	} else {
++		len = rw_gps_encode_reg_events_req(pkt, sizeof(pkt), gps_alloc_txn(st),
++		    RW_GPS_LOC_EVT_STAGE2_DEFAULT);
++	}
+ 	if (len == 0u) {
+ 		return EINVAL;
+ 	}

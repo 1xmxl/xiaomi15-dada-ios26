@@ -1,0 +1,11 @@
+--- a/bsd/dev/hakios_ipa_v55.c
++++ b/bsd/dev/hakios_ipa_v55.c
+@@ -4395,7 +4395,7 @@
+ 		ifnet_set_hdrlen(ifp, 0);
+ 		ifnet_set_mtu(ifp, g_ipa.pdp[i].mtu);
+ 		ifnet_set_baudrate(ifp, 1000u * 1000u * 1000u);
+-		ifnet_set_flags(ifp, IFF_POINTOPOINT | IFF_MULTICAST | IFF_SIMPLEX, 0xFFFFu);
++		ifnet_set_flags(ifp, IFF_POINTOPOINT | IFF_MULTICAST | IFF_SIMPLEX | IFF_NOARP, 0xFFFFu);
+ 		ifnet_set_offload(ifp, 0);
+ 		if (ifnet_attach(ifp, NULL) != 0) {
+ 			ifnet_release(ifp);

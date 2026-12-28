@@ -1,0 +1,38 @@
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -2326,6 +2326,7 @@
+ static uint32_t timed, timed_count, timed_by[7];
+ static uint64_t timed_ticks;
+ static uint64_t busy_ticks;             /* all the core has worked, never reset (the governor's) */
++static uint64_t gpu_ease_longest_ticks; /* Wave B: max eff_ticks since last governor read (19.2 MHz) */
+ static struct {
+ 	uint64_t start, size;
+ } va_free[1024];
+@@ -3042,6 +3043,12 @@
+ 	timed_ticks += ticks;
+ 	if (eff_ticks != 0ull) {
+ 		busy_ticks += eff_ticks;
++		{
++			uint64_t prev_l = __atomic_load_n(&gpu_ease_longest_ticks, __ATOMIC_RELAXED);
++			while (eff_ticks > prev_l &&
++			    !__atomic_compare_exchange_n(&gpu_ease_longest_ticks, &prev_l, eff_ticks,
++			        false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
++		}
+ 		if (ring_idx == 0u) {
+ 			__atomic_add_fetch(&gpu_r0_ticks, eff_ticks, __ATOMIC_RELEASE);
+ 		}
+@@ -5404,6 +5411,14 @@
+  * folds both already-retired busy_ticks AND any newly completed NC-scratch ring timestamps not
+  * yet consumed by times_add(), eliminating 20-100 ms DVFS blindness after UI animation bursts.
+  */
++uint64_t hakios_dada_gpu_take_longest_us(void);
++uint64_t
++hakios_dada_gpu_take_longest_us(void)
++{
++	uint64_t ticks = __atomic_exchange_n(&gpu_ease_longest_ticks, 0ull, __ATOMIC_ACQ_REL);
++	return ticks * 10ull / 192ull;
++}
++
+ uint64_t hakios_dada_gpu_busy_us(void);
+ uint64_t
+ hakios_dada_gpu_busy_us(void)

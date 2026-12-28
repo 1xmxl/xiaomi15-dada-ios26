@@ -1,0 +1,14 @@
+{
+  "bsd/dev/hakios_dada_gpu.c": {
+    "object_bytes": 822464,
+    "sha256": "a7b4c9577de10bfb1bf45d3c79b9880521e4783b5ef039ee84ad3055d2d666cf",
+    "fp_insns": 0,
+    "warnings": []
+  },
+  "bsd/dev/hakios_dada_cpu.c": {
+    "object_bytes": 346600,
+    "sha256": "9c9d5fe9f4989ce8cbc9a52c1426748462f5688fb766c0a4cd9210bc600234cb",
+    "fp_insns": 0,
+    "warnings": []
+  }
+}

@@ -1,0 +1,21 @@
+--- a/bsd/dev/hakios_ipa_v55.c
++++ b/bsd/dev/hakios_ipa_v55.c
+@@ -4240,7 +4240,8 @@
+ 				}
+ 			}
+ 		}
+-		if (batch_err && g_ipa.tx_ul_pending_tres > 0u) {
++		(void)batch_err;
++		if (g_ipa.tx_ul_pending_tres > 0u) {
+ 			(void)ipa_tx_flush_ul_batch_locked();
+ 		}
+ 		ipa_tx_unlock();
+@@ -5906,7 +5907,7 @@
+ 			}
+ 		}
+ 	}
+-	if (last_rc != 0 && g_ipa.tx_ul_pending_tres > 0u) {
++	if (g_ipa.tx_ul_pending_tres > 0u) {
+ 		(void)ipa_tx_flush_ul_batch_locked();
+ 	}
+ 	ipa_tx_unlock();

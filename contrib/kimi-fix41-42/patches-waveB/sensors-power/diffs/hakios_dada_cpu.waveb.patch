@@ -1,0 +1,368 @@
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -1387,6 +1387,163 @@
+ 
+ /* One physical read per sensor on the full pass. Refresh Prime separately
+  * during short turbo intervals. No stale low value can permit acceleration. */
++
++/* ---- Wave B inlined pure-integer helpers (0 FP/NEON) from pandora-ios ---- */
++
++/* prime_rest.h */
++#define PRIME_REST_FULL         90u
++#define PRIME_REST_FULL_LOOKS   2u
++#define PRIME_REST_ALL          75u
++#define PRIME_REST_FITS         60u
++#define PRIME_REST_CALM_LOOKS   50u
++
++struct prime_rest {
++	bool resting;
++	uint32_t full, calm;
++};
++
++struct prime_rest_look {
++	uint32_t main_most, main_least;
++	uint32_t main_khz, main_top_khz;
++	uint32_t prime_most, prime_khz;
++};
++
++static inline bool
++prime_rest_next(struct prime_rest *r, const struct prime_rest_look *l)
++{
++	const bool one = l->main_most >= PRIME_REST_FULL && l->main_khz >= l->main_top_khz;
++	const bool all = l->main_least >= PRIME_REST_ALL;
++
++	if (r->resting) {
++		r->full = one ? r->full + 1u : 0u;
++		if (all || r->full >= PRIME_REST_FULL_LOOKS) {
++			r->resting = false;
++			r->full = r->calm = 0u;
++		}
++		return r->resting;
++	}
++	if (l->main_top_khz == 0u) {
++		r->calm = 0u;
++		return false;
++	}
++	if (!one && !all && (uint64_t)l->prime_most * l->prime_khz <= (uint64_t)PRIME_REST_FITS * l->main_top_khz) {
++		r->calm++;
++	} else {
++		r->calm = 0u;
++	}
++	if (r->calm >= PRIME_REST_CALM_LOOKS) {
++		r->resting = true;
++		r->full = r->calm = 0u;
++	}
++	return r->resting;
++}
++
++/* gov_ease.h */
++#define EASE_TOUCH_MS   3000u
++#define EASE_LOAD       70u
++#define EASE_FULL       90u
++#define EASE_LOOKS      8u
++#define EASE_FRAME_US   6000u
++
++static inline bool
++ease_now(uint32_t mode, uint64_t since_ms)
++{
++	return mode == 2u || (mode == 1u && since_ms >= EASE_TOUCH_MS);
++}
++
++static inline uint32_t
++ease_cpu_khz(uint32_t khz, uint32_t busy, uint32_t *full)
++{
++	const uint32_t need = (uint32_t)((uint64_t)khz * MIN(busy, 100u) / EASE_LOAD);
++
++	if (busy < EASE_FULL) {
++		*full = 0u;
++		return need;
++	}
++	return ++*full >= 2u ? UINT32_MAX : MAX(need, khz + khz / 4u * 3u);
++}
++
++struct ease_gpu {
++	uint64_t us[EASE_LOOKS], cycles[EASE_LOOKS];
++	uint32_t at;
++};
++
++static inline uint32_t
++ease_gpu_mhz(struct ease_gpu *g, uint32_t mhz, uint64_t us, uint64_t took, uint64_t longest_us, uint32_t frame_us)
++{
++	uint64_t all_us = 0ull, all_cycles = 0ull, need, frame;
++
++	g->us[g->at] = us;
++	g->cycles[g->at] = (uint64_t)mhz * MIN(took, us);
++	g->at = (g->at + 1u) % EASE_LOOKS;
++	if (us == 0ull || took * 100ull >= us * EASE_FULL) {
++		return UINT32_MAX;
++	}
++	for (unsigned i = 0u; i < EASE_LOOKS; i++) {
++		all_us += g->us[i];
++		all_cycles += g->cycles[i];
++	}
++	if (all_us == 0ull) {
++		return UINT32_MAX;
++	}
++	need = all_cycles * 100ull / (all_us * EASE_LOAD);
++	frame_us = MAX(frame_us, EASE_FRAME_US);
++	frame = longest_us > frame_us ? (uint64_t)mhz * longest_us / frame_us : 0ull;
++	return (uint32_t)MIN(MAX(need, frame), 100000ull);
++}
++
++/* thermal_core.h */
++#define TH_NONE                 (-2730)
++#define TH_PLAUSIBLE_LOW        (-400)
++#define TH_PLAUSIBLE_HIGH       1500
++#define TSENS_VALID             (1u << 21)
++
++struct th_policy {
++	int32_t trip, clear, critical;
++};
++
++static inline int32_t
++th_tsens_tenths(uint32_t status)
++{
++	int32_t tenths;
++
++	if (!(status & TSENS_VALID)) {
++		return TH_NONE;
++	}
++	tenths = (int32_t)(status << 20) >> 20;
++	return (tenths < TH_PLAUSIBLE_LOW || tenths > TH_PLAUSIBLE_HIGH) ? TH_NONE : tenths;
++}
++
++static inline uint32_t
++th_next_step(uint32_t step, uint32_t most, int32_t hottest, const struct th_policy *p)
++{
++	if (hottest == TH_NONE) {
++		return step > most ? most : step;
++	}
++	if (hottest >= p->critical) {
++		return most;
++	}
++	if (hottest >= p->trip) {
++		return step < most ? step + 1u : most;
++	}
++	if (hottest <= p->clear && step > 0u) {
++		return step - 1u;
++	}
++	return step > most ? most : step;
++}
++
++static uint32_t g_waveb_prime_rest_en;
++static uint32_t g_waveb_gov_ease_mode;
++static uint32_t g_waveb_therm_latch = 1u;
++static volatile uint32_t g_stat_prime_resting;
++static volatile uint64_t g_stat_prime_rest_ticks;
++static volatile uint64_t g_stat_ease_cpu_clamps;
++static volatile uint64_t g_stat_ease_gpu_clamps;
++static volatile uint64_t g_stat_therm_silent_holds;
++
++extern uint64_t hakios_dada_gpu_take_longest_us(void) __attribute__((weak));
++/* ---- End Wave B helpers ---- */
++
+ static bool d96_covered[2];
+ static int32_t d96_scan(unsigned c, uint64_t ms, int32_t *global)
+ {
+@@ -1399,7 +1556,10 @@
+ 		if (c < 2 && s) {
+ 			if (d96_measure(&seen96[c][s], ms, v, &t, &heat96[c])) mask |= 1u << s;
+ 			if (t != INT32_MIN) seen |= 1u << s;
+-		} else if (!(v & (1u<<21)) || t >= 1500 || t <= -2000) continue;
++		} else {
++			t = th_tsens_tenths(v);
++			if (t == TH_NONE) continue;
++		}
+ 		if (global && t > *global) { *global = t; hot_where = 100*c+s; }
+ 		if (s && (c != 2 || s <= 8) && t > best) best = t;
+ 	}
+@@ -4808,10 +4968,20 @@
+ 	struct dada_cold_boot_boost_w29 boot_boost_st = { 0 };
+ 	struct dada_compute_burst_w51 cburst_st = { { 0 }, 0u, 0u };
+ 	struct dada_gpu_bridge_w54 gbridge_st = { 0u, 0u, 0u };
++	struct prime_rest pr_state = { false, 0u, 0u };
++	struct ease_gpu ease_gpu_st = { { 0ull }, { 0ull }, 0u };
++	uint32_t ease_cpu_full[4] = { 0u, 0u, 0u, 0u };
++	uint32_t main_least_busy = 1000u;
++	bool pr_resting = false;
++	uint32_t th_cpu_step[4] = { 0u, 0u, 0u, 0u }, th_gpu_step = 0u;
+ 	bool gpu_sustained = false;
+ 	uint32_t ddr_dark_arg = ddr_dark_ib;
+ 	bool ddr_dark_explicit = false;
+ 	(void)PE_parse_boot_argn("dadacpu_log", &gov_log, sizeof(gov_log));
++	(void)PE_parse_boot_argn("prime_rest", &g_waveb_prime_rest_en, sizeof(g_waveb_prime_rest_en));
++	(void)PE_parse_boot_argn("gov_ease", &g_waveb_gov_ease_mode, sizeof(g_waveb_gov_ease_mode));
++	(void)PE_parse_boot_argn("dadatherm_latch", &g_waveb_therm_latch, sizeof(g_waveb_therm_latch));
++	if (g_waveb_gov_ease_mode > 2u) g_waveb_gov_ease_mode = 2u;
+ 	ddr_dark_explicit = PE_parse_boot_argn("dadaddr_dark", &ddr_dark_arg, sizeof(ddr_dark_arg));
+ 	if (ddr_dark_explicit) {
+ 		ddr_dark_ib = ddr_dark_arg;
+@@ -5037,6 +5207,7 @@
+ 		}
+ 		uint32_t window_ms = WINDOW_MS;
+ 		if (!short_sample) {
++			main_least_busy = 1000u;
+ 			/* each domain's busiest CPU and aggregate concurrent load, in thousandths */
+ 			for (uint32_t c = 0; c < cpus; c++) {
+ 				bool online = hakios_cpu_is_online((int)c);
+@@ -5063,6 +5234,9 @@
+ 
+ 					if (b > busy[d]) {
+ 						busy[d] = b;
++					}
++					if (d == 0u && b < main_least_busy) {
++						main_least_busy = b;
+ 					}
+ 					busy_sum[d] += b;
+ 				}
+@@ -5155,6 +5329,10 @@
+ 					    g_cpu_profile, fan_duty_now, d, t, temp,
+ 					    pcfg.cpu_hot_dc, pcfg.cpu_cool_dc, pcfg.cpu_too_hot_dc,
+ 					    any_too_hot_eff, cap[d], dom[d].top_sustained);
++					uint32_t prev_cap_wb = cap[d];
++					struct th_policy th_p_cpu = { pcfg.cpu_hot_dc, pcfg.cpu_cool_dc, pcfg.cpu_too_hot_dc };
++					int32_t th_t_cpu = (t == INT32_MIN || t < TH_PLAUSIBLE_LOW || t > TH_PLAUSIBLE_HIGH) ? TH_NONE : t;
++					th_cpu_step[d] = th_next_step(th_cpu_step[d], dom[d].top_sustained, th_t_cpu, &th_p_cpu);
+ 					if (d < 2 && therm_split) {
+ 						struct d96_heat *h = &heat96[d];
+ 						uint32_t ref = normal96;
+@@ -5173,14 +5351,32 @@
+ 							h->shadow = MIN(h->shadow,cap[d]);
+ 						}
+ 					} else cap[d] = normal96;
++					if (g_waveb_therm_latch != 0u && th_t_cpu == TH_NONE) {
++						if (cap[d] > prev_cap_wb) {
++							cap[d] = prev_cap_wb;
++						}
++						__atomic_add_fetch(&g_stat_therm_silent_holds, 1ull, __ATOMIC_RELAXED);
++					}
+ 				}
+ 				gpu_temp = therm_split ? groups96[2] : temp;
+ 				if (gpu_temp > -2000 && gpu_temp < 1500) {
+ 					g_gpu_temp_dc = gpu_temp;
+ 				}
+-				gpu_cap = dada_gpu_thermal_step_cap_v68(nx789j, therm_split != 0,
+-				    g_cpu_profile, fan_duty_now, gpu_temp, temp,
+-				    hot, cool, too_hot, any_too_hot_eff, gpu_cap, GPU_LOW, gpu_high);
++				{
++					uint32_t prev_gcap_wb = gpu_cap;
++					struct th_policy th_p_gpu = { hot, cool, too_hot };
++					int32_t th_t_gpu = (gpu_temp == INT32_MIN || gpu_temp < TH_PLAUSIBLE_LOW || gpu_temp > TH_PLAUSIBLE_HIGH) ? TH_NONE : gpu_temp;
++					th_gpu_step = th_next_step(th_gpu_step, gpu_high - GPU_LOW, th_t_gpu, &th_p_gpu);
++					gpu_cap = dada_gpu_thermal_step_cap_v68(nx789j, therm_split != 0,
++					    g_cpu_profile, fan_duty_now, gpu_temp, temp,
++					    hot, cool, too_hot, any_too_hot_eff, gpu_cap, GPU_LOW, gpu_high);
++					if (g_waveb_therm_latch != 0u && th_t_gpu == TH_NONE) {
++						if (gpu_cap > prev_gcap_wb) {
++							gpu_cap = prev_gcap_wb;
++						}
++						__atomic_add_fetch(&g_stat_therm_silent_holds, 1ull, __ATOMIC_RELAXED);
++					}
++				}
+ 				/* Battery / chassis closed-loop thermal state (sampled every 500 ms bright / every deep tick) */
+ 				if (ticks % 25 == 0 || sleep_ms >= 1000u) {
+ 					int32_t cap_c = (redwood_battery_temperature != NULL) ? redwood_battery_temperature() : -273;
+@@ -5366,6 +5562,32 @@
+ 				hakios_psci_set_interactive(interactive, panel_dark);
+ 			}
+ 		}
++		uint64_t wb_ease_since_ms = (stamp97 != 0ull && touch_since_ns != UINT64_MAX) ? (touch_since_ns / NSEC_PER_MSEC) : 0ull;
++		bool wb_ease_active = !panel_dark && !cold_boot_boost && !compute_burst && ease_now(g_waveb_gov_ease_mode, wb_ease_since_ms);
++		if (!wb_ease_active) {
++			for (uint32_t ed = 0u; ed < 4u; ed++) ease_cpu_full[ed] = 0u;
++		}
++		if (!short_sample && domains == 2u) {
++			if (g_waveb_prime_rest_en != 0u && !panel_dark && !compute_burst) {
++				struct prime_rest_look pr_look = {
++					.main_most = busy[0] / 10u,
++					.main_least = main_least_busy / 10u,
++					.main_khz = dom[0].khz[level[0]],
++					.main_top_khz = dom[0].khz[cap[0]],
++					.prime_most = busy[1] / 10u,
++					.prime_khz = dom[1].khz[level[1]],
++				};
++				pr_resting = prime_rest_next(&pr_state, &pr_look);
++				if (pr_resting) {
++					__atomic_add_fetch(&g_stat_prime_rest_ticks, 1ull, __ATOMIC_RELAXED);
++				}
++			} else {
++				pr_resting = false;
++				pr_state.resting = false;
++				pr_state.full = pr_state.calm = 0u;
++			}
++			__atomic_store_n(&g_stat_prime_resting, pr_resting ? 1u : 0u, __ATOMIC_RELAXED);
++		}
+ 		uint32_t eff_cap[4] = { 0 };
+ 		for (uint32_t d = 0; d < domains; d++) {
+ 			uint32_t b_khz = (d == 1u) ? bcaps.prime_max_khz : bcaps.perf_max_khz;
+@@ -5384,6 +5606,9 @@
+ 				if (b_lvl < eff_cap[d]) {
+ 					eff_cap[d] = b_lvl;
+ 				}
++			}
++			if (d == 1u && pr_resting) {
++				eff_cap[d] = 0u;
+ 			}
+ 			uint32_t pre_dark_cap = eff_cap[d];
+ 			eff_cap[d] = dada_cpu_dark_cap_lvl_w49(g_dark_cap_en != 0, eff_mode, g_cpu_profile, d,
+@@ -5408,6 +5633,13 @@
+ 			if (burst_floor_khz > want_khz) {
+ 				want_khz = burst_floor_khz;
+ 			}
++			if (wb_ease_active && !boosted && !short_sample) {
++				uint32_t ease_k = ease_cpu_khz(dom[d].khz[level[d]], busy[d] / 10u, &ease_cpu_full[d]);
++				if (ease_k != UINT32_MAX && (uint64_t)ease_k < want_khz) {
++					want_khz = (uint64_t)ease_k;
++					__atomic_add_fetch(&g_stat_ease_cpu_clamps, 1ull, __ATOMIC_RELAXED);
++				}
++			}
+ 			uint32_t want = 0;
+ 			uint32_t bwant = 0;
+ 			uint32_t s1_bwant = 0;
+@@ -5510,7 +5742,7 @@
+ 			    wake_grace_ticks > 0u);
+ 			quiet_light = dada_quiet_light_guard_w46(quiet_light, compute_burst);
+ 			if (hakios_cpu_idle_set_quiet_light != NULL) {
+-				hakios_cpu_idle_set_quiet_light(quiet_light);
++				hakios_cpu_idle_set_quiet_light(quiet_light || pr_resting);
+ 			}
+ 			{
+ 				
+@@ -5558,6 +5790,22 @@
+ 			    : dada_gpu_next_level_v70(eff_mode, g_cpu_profile, panel_dark, touch_stage, gburst_active,
+ 			          gpu_sustained, eff_blvl_gpu, gpu_temp, gpu, gpu_busy, gpu_ema,
+ 			          gpu_low, eff_gpu_cap, eff_gpu_boost, eff_gpu_mid, gpu_speeds, &gpu_down);
++			if (wb_ease_active && !boosted && !short_sample && gpu_speeds > 0u) {
++				uint64_t wb_longest = (hakios_dada_gpu_take_longest_us != NULL) ? hakios_dada_gpu_take_longest_us() : 0ull;
++				uint64_t wb_us = (uint64_t)window_ms * 1000ull;
++				uint64_t wb_took = (uint64_t)gpu_busy * (uint64_t)window_ms;
++				uint32_t wb_mhz = ease_gpu_mhz(&ease_gpu_st, gpu_mhz[gpu], wb_us, wb_took, wb_longest, 8333u);
++				if (wb_mhz != UINT32_MAX) {
++					uint32_t ease_idx = gpu_low;
++					while (ease_idx < eff_gpu_cap && gpu_mhz[ease_idx] < wb_mhz) ease_idx++;
++					if (ease_idx < want) {
++						want = ease_idx;
++						__atomic_add_fetch(&g_stat_ease_gpu_clamps, 1ull, __ATOMIC_RELAXED);
++					}
++				}
++			} else if (!short_sample && hakios_dada_gpu_take_longest_us != NULL) {
++				(void)hakios_dada_gpu_take_longest_us();
++			}
+ 			if (short_sample && (touch_woken || gpu_burst_woken)) {
+ 				want = dada_short_sample_floor_lvl_w32(want, gpu, eff_gpu_cap);
+ 			}
+@@ -5871,6 +6119,14 @@
+ 							    (unsigned long long)cd_bsk, (unsigned long long)cd_p1g,
+ 							    g_stat_cl5_backoff_lvl, g_stat_cl5_busy_inh, g_stat_dark_cl5_inh,
+ 							    quiet_light ? 1u : 0u, panel_dark ? 1u : 0u, cd_sl, cd_ibw);
++							say("waveb_diag: pr=%u/%u/%llu ease=%u(c=%llu,g=%llu) th_latch=%u(h=%llu)\n",
++							    g_waveb_prime_rest_en, g_stat_prime_resting,
++							    (unsigned long long)__atomic_load_n(&g_stat_prime_rest_ticks, __ATOMIC_RELAXED),
++							    g_waveb_gov_ease_mode,
++							    (unsigned long long)__atomic_load_n(&g_stat_ease_cpu_clamps, __ATOMIC_RELAXED),
++							    (unsigned long long)__atomic_load_n(&g_stat_ease_gpu_clamps, __ATOMIC_RELAXED),
++							    g_waveb_therm_latch,
++							    (unsigned long long)__atomic_load_n(&g_stat_therm_silent_holds, __ATOMIC_RELAXED));
+ 						}
+ 					}
+ 					if (memlat_running && memlat_readback) {
