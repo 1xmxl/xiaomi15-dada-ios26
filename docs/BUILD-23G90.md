@@ -22,6 +22,7 @@ python3 early-build/download_ipsw.py
 - 安装 Node.js 22 以上、[apfs-fuse](https://github.com/sgan81/apfs-fuse)、fusermount3 或 fusermount。当前用户需要能使用 /dev/fuse。
 - 用 clang 和支持静态 arm64e 的 cctools ld64 编译 stage0，可通过 CLANG 和 LD64 指定可执行文件路径。已有对应的静态程序可传 `--stage0 /path/to/stage0`。工具会检查 Mach-O 架构、静态入口和目标路径。请勿用 RAM 盘的 stage0dsu 代替。
 - 在仓库外的 ../keys 目录放入有权使用的三个对称密钥，分别命名为 `094-95416-090.txt`、`094-97238-092.txt` 和 `094-96450-093.txt`。每个文件只放一个 32 字节密钥的十六进制或 Base64 文本。工具不提供密钥。AppOS 本身是普通 DMG。
+- 官方 `23G90` IPSW 中这三个 `.dmg.aea` 的明文文件头均自带同一个 Apple 公开 `com.apple.wkms.fcs-key-url`。协作者也可以直接用开源工具 [blacktop/ipsw](https://github.com/blacktop/ipsw)（原环境版本为 `3.1.752`）对提取出的三个 `.dmg.aea` 执行 `ipsw fw aea --key <文件名.dmg.aea>` 或 `--fcs-key` 获取对应密钥，再配合 `ipsw fw aea --key-val <base64:...> -o <输出目录> <文件名.dmg.aea>` 解出三个明文 DMG 后走下表的 `--images` 模式。原环境已用该流程验证 `ExclaveOS` 完整解密，`OS` 与 `SystemOS` 只核对了 `--key` 输出。
 - 先用 `--check` 查看依赖。通过后去掉该参数再执行。预检不验证密钥内容、挂载结果和启动能力。
 
 ```sh
