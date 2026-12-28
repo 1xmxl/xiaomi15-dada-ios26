@@ -1,5 +1,7 @@
 # 小米 15 · iOS 26 移植
 
+**[本项目支持免电脑引导启动](docs/AUTOBOOT.md) · [下载免电脑引导制作工具（dada-autoboot-tool.zip）](https://github.com/1xmxl/xiaomi15-dada-ios26/releases/download/dada-autoboot-v1/dada-autoboot-tool.zip)**。B 槽刷入自启引导器并在 `darwin` 分区写入 `DADABOOT` 镜像后，开机拔线 3 秒即可自动拉起 iOS（2026-12-09 已用 v40 实机跑通全 8 核，V97i 尚未复测自启）。
+
 **[下载 V97i 开发包](https://github.com/1xmxl/xiaomi15-dada-ios26/releases/download/v97i-dsu-preview/V97i-devkit.zip) · [修改代码、重新打包和手机测试](docs/PHONE-TEST.md)**。真机需要匹配的 23G90 系统卷。预览版尚未完成真机验收。
 
 **[本地构建 23G90 系统卷和 V97i 启动包](docs/BUILD-23G90.md)** · 附输入检查、回读校验和已知限制。系统卷由开发者在本地生成。完整固件构建和真机启动仍待验证。
