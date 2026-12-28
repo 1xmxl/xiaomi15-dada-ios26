@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -21,6 +22,23 @@ UNITS = (
 )
 
 
+def dual_sources(source, tmp):
+    overlay = ROOT / "current/v98"
+    expected = json.loads((overlay / "dual32.json").read_bytes())
+    if set(expected) != {"bsd/dev/redwood_ufs.c", "bsd/dev/redwood_ufshc.c"}:
+        raise ValueError("unexpected Dual32 files")
+    for rel in expected:
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / rel, tmp / rel)
+    subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+    subprocess.run(["git", "-c", "core.autocrlf=false", "apply", overlay / "dual32.patch"],
+                   cwd=tmp, check=True)
+    for rel, digest in expected.items():
+        if hashlib.sha256((tmp / rel).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Dual32 source mismatch: {rel}")
+    return tuple(expected)
+
+
 def compile_units(args, tmp):
     resource = subprocess.check_output([args.clang, "-print-resource-dir"], text=True).strip()
 
@@ -32,8 +50,9 @@ def compile_units(args, tmp):
                 .replace("/usr/lib/llvm-21/lib/clang/21", Path(resource).as_posix()))
 
     units = {}
-    for rel in UNITS:
-        src = args.source / rel
+    extra = dual_sources(args.source, tmp) if args.dual32 else ()
+    for rel in UNITS + extra:
+        src = (tmp if rel in extra else args.source) / rel
         name = src.stem + (".cpo" if src.suffix == ".cpp" else ".o")
         directory = args.cache / OBJ / rel.split("/")[0] / "DEVELOPMENT"
         # IPA was added later. Use the DPU compilation record for this BSD driver.
@@ -73,7 +92,7 @@ def package(args, tmp, units):
             if replace:
                 archive.add(replace, "new/" + path.name)
                 changes.append(rel + " new/" + path.name)
-        if units or len(changes) != len(UNITS):
+        if units or len(changes) != len(UNITS) + (2 if args.dual32 else 0):
             raise ValueError("missing replacements")
         for name, lines in (("inputs", files), ("replace", changes)):
             (tmp / name).write_bytes(("\n".join(lines) + "\n").encode())
@@ -93,6 +112,7 @@ if __name__ == "__main__":
     for option in ("source", "cache", "ports", "output"):
         cli.add_argument("--" + option, type=lambda p: Path(p).resolve(), required=True)
     cli.add_argument("--clang", default="clang")
+    cli.add_argument("--dual32", action="store_true", help="Use the 20 + 12 GiB storage layout")
     args = cli.parse_args()
     if args.output.exists():
         cli.error("choose a new output file")

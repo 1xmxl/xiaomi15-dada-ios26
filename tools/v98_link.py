@@ -32,8 +32,14 @@ def main():
             if not arg.startswith("-miphoneos-version-min=")]
     objects = Path("inputs").read_text().splitlines()
     changes = dict(row.split() for row in Path("replace").read_text().splitlines())
-    if len(objects) != 1146 or len(changes) != 4 or not changes.keys() <= set(objects):
-        raise ValueError("expected 1146 objects and four replacements")
+    base = {"port85-MiniIOMobileFramebuffer.cpo", "port85-hakios_dada_dpu.o",
+            "port85-hakios_ipa_v55.o", "hakios_dada_wifi.o"}
+    allowed = (base, base | {"redwood_ufs.o", "redwood_ufshc.o"})
+    names = {Path(k).name for k in changes}
+    if (len(objects) != 1146 or names not in allowed or len(names) != len(changes)
+            or not changes.keys() <= set(objects)
+            or any(v != "new/" + Path(k).name for k, v in changes.items())):
+        raise ValueError("unexpected V98 object list or replacements")
     if link("control", objects, opts, ld) != BASE_HASH:
         raise ValueError("V97i baseline mismatch")
     updated = [changes.get(key, key) for key in objects]
