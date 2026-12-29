@@ -1,5 +1,6 @@
 """Reassemble the V97i reference or a local development XNUP. No device operations."""
 import argparse
+from copy import copy
 from hashlib import sha256
 from pathlib import Path
 import stat
@@ -45,7 +46,7 @@ def assemble(raw, profile, kernel=None, ram=None):
     return result
 
 
-def repack(ram, output, replacements):
+def repack(ram, output, replacements, *, library_copies=()):
     new_output(output)
     require(digest(ram) == REF['payloads']['daily']['ramdisk'], 'wrong daily RAM disk')
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -61,6 +62,14 @@ def repack(ram, output, replacements):
                 item = item.children[part]
             require(stat.S_ISREG(item.mode), 'expected regular RAM file')
             item.source = Path(src)
+
+        for original, short in library_copies:
+            libs = root.children["lib"].children
+            require(original in libs and stat.S_ISREG(libs[original].mode) and
+                    short not in libs and short.endswith(".dylib") and short[:-6].isalnum(),
+                    "invalid library copy")
+            libs[short] = copy(libs[original])
+            libs[short].name = short
 
         def check(vol):
             def compare(node, oid):

@@ -421,6 +421,34 @@ rw_rb_personas_supported(id self, SEL _cmd)
 }
 
 /*
+ * Native HFSX /private/var compatibility for MobileInstallationHelperService / installd:
+ * MIStagingManager rejects non-"apfs" fstypename from -[MIFileManager copyVolumeInfo:forURL:error:],
+ * causing SystemAppMigrator's demotion placeholders to fail and leak 48x40s dispatch_group waits.
+ * struct mi_volume_info layout (1056 bytes, 23G90): +0x00 uuid[16], +0x10 fstype[16], +0x20 mntonname[1024].
+ */
+static BOOL (*orig_mi_copy_vol_info)(id, SEL, void *, id, id *);
+static int g_mi_vol_logs;
+
+static BOOL
+rw_mi_copy_vol_info(id self, SEL _cmd, void *info, id url, id *err_out)
+{
+	BOOL ok = orig_mi_copy_vol_info ? orig_mi_copy_vol_info(self, _cmd, info, url, err_out) : NO;
+	if (ok && info != NULL) {
+		char *fstype = (char *)info + 0x10;
+		const char *mnt = (const char *)info + 0x20;
+		if (memcmp(fstype, "hfs\0", 4) == 0 && strncmp(mnt, "/private/var", 12) == 0) {
+			memcpy(fstype, "apfs\0", 5);
+			if (g_mi_vol_logs < 4) {
+				g_mi_vol_logs++;
+				say("redwood-persona: %s MIFileManager copyVolumeInfo: hfs -> apfs (%s)\n",
+				    getprogname() ? getprogname() : "?", mnt);
+			}
+		}
+	}
+	return ok;
+}
+
+/*
  * SpringBoard (PaperBoardUI -> PosterUIFoundation -> BSUIMappedImageCache.m:221) traps with
  * SIGTRAP if createDirectoryAtPath/URL fails (e.g. NSFileProtectionKey rejected on ramfs).
  * Mirror libredwood26.dylib's PosterBoard mkdir fallback inside SpringBoard and log failures.
@@ -827,6 +855,20 @@ redwood26_persona_init(void)
 		rb_hooks += hook_instance_method("RBPersonaManager", "personasAreSupported",
 		    (IMP)rw_rb_personas_supported, &prev);
 		orig_rb_personas_supported = (BOOL (*)(id, SEL))prev;
+	}
+
+	if (strcmp(prog, "com.apple.MobileInstallationHelperService") == 0 || strcmp(prog, "installd") == 0) {
+		if (objc_getClass("MIFileManager") == Nil) {
+			(void)dlopen("/System/Library/PrivateFrameworks/InstalledContentLibrary.framework/InstalledContentLibrary", RTLD_LAZY);
+			(void)dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", RTLD_LAZY);
+		}
+		IMP prev = NULL;
+		int mi_ok = hook_instance_method("MIFileManager", "copyVolumeInfo:forURL:error:",
+		    (IMP)rw_mi_copy_vol_info, &prev);
+		if (mi_ok) {
+			orig_mi_copy_vol_info = (BOOL (*)(id, SEL, void *, id, id *))prev;
+		}
+		say("redwood-persona: %s MIFileManager HFSX->APFS hook=%d\n", prog, mi_ok);
 	}
 
 	if (rw_is_poster_or_photo(prog)) {

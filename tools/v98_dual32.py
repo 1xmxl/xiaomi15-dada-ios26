@@ -11,12 +11,15 @@ from dada_apfs import require
 KERNEL = "f3c0e10827ef2abbaed818a818c107bf300d9f338a1984134f6835c7efd9d8af"
 
 
-def build(daily, kernel, mode):
+def build(daily, kernel, mode, *, repair_manifest=False):
     require(mode in ("three", "six"), "unknown display mode")
     raw = reference(daily)
     parts = unpack_xnup(assemble(raw, "daily", kernel))
     require(sha256(parts["kernel"]).hexdigest() == KERNEL, "wrong Dual32 kernel")
     require(parts["ramdisk"] == unpack_xnup(raw)["ramdisk"], "RAM disk changed")
+    if repair_manifest:
+        from v98_var_manifest import repaired_ramdisk
+        parts["ramdisk"] = repaired_ramdisk(parts["ramdisk"])
     cmd = update_cmdline(parts["cmdline"][:-1].decode("ascii"), standalone=True,
                          add_args=["dada_framestats=1", "dadascan_dd=" + str(int(mode == "six"))])
     args = cmd.split()
@@ -36,8 +39,10 @@ if __name__ == "__main__":
     for arg in ("daily", "kernel", "output"):
         cli.add_argument("--" + arg, type=Path, required=True)
     cli.add_argument("--mode", choices=["three", "six"], default="three")
+    cli.add_argument("--repair-manifest", action="store_true",
+                     help="use the compact V98a var.skel for the 16 KiB init reader")
     args = cli.parse_args()
-    img = build(args.daily, args.kernel, args.mode)
+    img = build(args.daily, args.kernel, args.mode, repair_manifest=args.repair_manifest)
     with args.output.open("xb") as f:
         f.write(img)
     require(args.output.read_bytes() == img, "file readback mismatch")
