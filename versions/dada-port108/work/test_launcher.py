@@ -1,0 +1,79 @@
+from pathlib import Path
+from unittest.mock import patch
+from types import SimpleNamespace
+import sys,struct,contextlib,io
+sys.path.insert(0,str(Path('F:/dada106/outputs/V108').resolve()))
+import launch_v103_7core as l
+base=l.unpack_xnup((l.OUT/'v103-dual32-cell-7core.bin').read_bytes())
+def fake_run(cmd,**kwargs):
+    assert not any(k in cmd for k in ['flash','erase','reboot','set_active'])
+    calls.append(cmd[3])
+    if cmd[3]=='stage':
+        parts.append(Path(cmd[4]).read_bytes())
+    if cmd[3]=='boot':assert Path(cmd[4]).name==('dada108-extra.img' if any(v.startswith('--extra-ram') for v in sys.argv) else 'dada92-usb.img')
+for devs,cap in [([[]],0),([['wrong']],0),([['xnuloader']],0),([['DADA_DEVICE_SERIAL','other']],0),([['DADA_DEVICE_SERIAL'],['xnuloader']],0x8000000),([['DADA_DEVICE_SERIAL'],['xnuloader']],0x6000000)]:
+ calls=[];parts=[]
+ with patch.object(l,'run',fake_run),patch.object(l,'devices',side_effect=devs),patch.object(l.time,'sleep'),patch.object(l.subprocess,'run',return_value=SimpleNamespace(stdout='max-download-size: '+hex(cap),stderr='')),patch.object(sys,'argv',['launcher','--camst']),contextlib.redirect_stdout(io.StringIO()):
+    try:l.main()
+    except ValueError as e:
+        assert not cap and 'Connect only Xiaomi' in str(e) and not calls
+        continue
+    assert cap and calls[0]=='boot' and calls[-1]=='oem'
+    if cap==0x8000000:
+        assert calls==['boot','stage','oem']
+        loaded=l.unpack_xnup(parts[0])
+        assert loaded['kernel']==base['kernel'] and loaded['ramdisk']==base['ramdisk'] and b'camst=1' in loaded['cmdline']
+    else:
+        assert calls==['boot','oem','stage','stage','oem']
+        assert parts[0]==base['ramdisk'] and parts[1][32:32+len(base['kernel'])]==base['kernel'] and b'camst=1' in parts[1][-1100:]
+        assert struct.unpack_from('<I',parts[1],4)[0]+8==len(parts[1])
+for opt, mode in [('',0),('--prefer-gmem',0),('--extra-ram',0),('--extra-ram-10g',0),('--diag',0),('--legacy-scheduler',0),('--legacy-display',0),('--dual-ring',0),('--single-ring',0),('--legacy-clock',0),('--frame-info',0),('--camera-ui',2),('--desktop-only',3),('--ui-bench',5),('--ui-flow',5),('--ui-soak',4)]:
+    calls=[];parts=[]
+    argv = ['launcher']+([opt] if opt else [])
+    with patch.object(l,'monitor_flow') as monitor,patch.object(l,'run',fake_run),patch.object(l,'devices',side_effect=[['DADA_DEVICE_SERIAL'],['xnuloader']]),patch.object(l.time,'sleep'),patch.object(l.subprocess,'run',return_value=SimpleNamespace(stdout='max-download-size: 0x03f00000',stderr='')),patch.object(sys,'argv',argv),contextlib.redirect_stdout(io.StringIO()):
+        l.main()
+    assert monitor.call_count==int(mode==5)
+    assert calls==['boot','oem','stage','stage','oem']
+    cmdline=parts[1][-1100:].split(b'cmdline\0')[-1]
+    assert (b'cputop=15' in cmdline)==(opt=='--diag')
+    assert (b'xram=1' in cmdline)==(opt=='--extra-ram')
+    assert (b'xram=2' in cmdline)==(opt=='--extra-ram-10g')
+    assert cmdline.count(b'tu-autotune=')==1
+    assert cmdline.count(b'caenv=')==2 and b'm2v-dyn-fb=' not in cmdline
+    for option in (b'CA_DISABLE_INLINE_SDFS',b'CA_DISABLE_FILTER_MERGING'):
+        assert b'caenv='+option+b'=1' in cmdline
+    assert (b'tu-autotune=4' if opt=='--prefer-gmem' else b'tu-autotune=0') in cmdline
+    assert (b'camst=' in cmdline) == bool(mode)
+    for flag in (b'fb85=0',b'dpu_us=1000'):
+        assert (flag in cmdline) == (opt == '--legacy-display')
+    assert (b'fast_pri=37' in cmdline) == (opt == '--legacy-scheduler')
+    assert cmdline.count(b'dadagpu_preempt=')==1
+    assert (b'dadagpu_preempt=0' if opt=='--single-ring' else b'dadagpu_preempt=1') in cmdline
+    assert (b'fbfi=0' in cmdline) == (opt == '--legacy-clock')
+    assert (b'fbfi=1' in cmdline) == (opt == '--frame-info')
+    if mode:assert f'camst={mode}'.encode() in cmdline
+with patch.object(sys,'argv',['launcher','--camst','--camera-ui']),contextlib.redirect_stderr(io.StringIO()):
+    try:l.main()
+    except SystemExit as e:assert e.code==2
+    else:raise AssertionError('conflicting camera test modes')
+with patch.object(l,'devices',side_effect=AssertionError('check must stay offline')),patch.object(sys,'argv',['launcher','--ui-flow','--frame-info','--check']):
+    l.main()
+assert '--cam' not in (l.OUT/'Start-USB.cmd').read_text()
+print('USB mock OK: device checks, both transfer sizes, default camera off, exclusive test modes')
+
+with patch.object(l,'devices',side_effect=AssertionError('unexpected device access')):
+    for arg,expected in [('--dadabatt-src 0',b'dadabatt_src=0'),('--dadabatt-src 2',b'dadabatt_src=2'),('--dadagov-sustain-ms 0',b'dadagov_sustain_ms=0')]:
+        with patch.object(sys,'argv',['launcher','--check',*arg.split()]),patch.object(l,'pack_xnup',wraps=l.pack_xnup) as packed,contextlib.redirect_stdout(io.StringIO()):
+            l.main()
+            assert expected in packed.call_args.args[0]['cmdline'].rstrip(b'\0').split()
+    for opts in ('--extra-ram --extra-ram-10g','--dadabatt-src 3','--dadagov-sustain-ms 0 --dadabatt-src 0'):
+        with patch.object(sys,'argv',['launcher','--check',*opts.split()]),contextlib.redirect_stderr(io.StringIO()):
+            try: l.main()
+            except SystemExit as e: assert e.code==2
+            else: raise AssertionError(opts)
+    with patch.object(sys,'argv',['launcher','--check','--extra-ram','--diag','--frame-info','--ui-flow','--dadabatt-src','2']):
+        try: l.main()
+        except ValueError as e: assert 'command line' in str(e) or 'prefix' in str(e)
+        else: raise AssertionError('oversize command line')
+print('PASS CPU A/B tokens, invalid source and mutually exclusive modes, 920-byte rejection before device access')
+

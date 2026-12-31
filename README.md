@@ -10,9 +10,9 @@
 
 **[协作看板与任务认领](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/1)** · [协作指南和团队名单](CONTRIBUTING.md) · [新建任务或反馈问题](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/new/choose)
 
-小米 15（dada，SM8750），iOS 26.6.2（23G90）。当前归档已更新至 **V107 与 V107-RAM-Max**（截至 2026-12-31），位于 [versions/dada-port107](versions/dada-port107)。原环境的 V97i 桥接、V106c 显存修复、V107 双摄与双队列以及 V107-RAM-Max 9,151 MiB 内存启动均已在小米 15 实机临时启动验证。
+小米 15（dada，SM8750），iOS 26.6.2（23G90）。当前归档已更新至 **V107 / V107-RAM-Max（实机已启 9,151 MiB）** 与 **V108（已完成离线双链与主机回归，待实机验证）**（截至 2026-12-31），分别位于 [versions/dada-port107](versions/dada-port107) 和 [versions/dada-port108](versions/dada-port108)。
 
-**[V107 离线与构建记录](versions/dada-port107/V107-离线记录.md)** · **[V106c 手测审核](versions/dada-port107/V106c-手测审核.md)** · **[核对 V97i 基线源码和启动包](current/README.md)**
+**[V108 离线与审计记录](versions/dada-port108/V108-离线记录.md)** · **[V107 离线与构建记录](versions/dada-port107/V107-离线记录.md)** · **[V106c 手测审核](versions/dada-port107/V106c-手测审核.md)** · **[核对 V97i 基线源码和启动包](current/README.md)**
 
 [en3f 内核改动、audio21 源码与 Mav25 固件处理](current/en3f-audio21/README.md) · 由 @PdyLZY（SkyLZY-233）提供。
 

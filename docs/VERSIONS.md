@@ -54,3 +54,4 @@
 | [dada-port97h](../versions/dada-port97h) | 47 | [report.md](../versions/dada-port97h/report.md) [status.json](../versions/dada-port97h/status.json) [verified97h.json](../versions/dada-port97h/verified97h.json) |
 | [dada-port97i](../versions/dada-port97i) | 51 | [report.md](../versions/dada-port97i/report.md) [status.json](../versions/dada-port97i/status.json) [verified97i.json](../versions/dada-port97i/verified97i.json) |
 | [dada-port107](../versions/dada-port107) | 155 | [V107-离线记录.md](../versions/dada-port107/V107-离线记录.md) [V106c-手测审核.md](../versions/dada-port107/V106c-手测审核.md) [ramfs.patch](../versions/dada-port107/ramfs.patch) |
+| [dada-port108](../versions/dada-port108) | 71 | [V108-离线记录.md](../versions/dada-port108/V108-离线记录.md) [V108-审计明细.md](../versions/dada-port108/V108-审计明细.md) [V108-SHA256.txt](../versions/dada-port108/V108-SHA256.txt) |
