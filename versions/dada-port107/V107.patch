@@ -1,0 +1,1940 @@
+--- a/build_cam_dylib_v103.py
++++ b/build_cam_dylib_v103.py
+@@ -22,6 +22,7 @@
+ import sys
+ import tarfile
+ import tempfile
++from build_vm import build
+ 
+ CUR = Path(r'C:\Users\LOCAL_USER\Documents\Codex\2026-12-29\read-thread-01a2b75e-5ecc-73f1-80ce')
+ WORK = Path(__file__).resolve().parent
+@@ -30,10 +31,6 @@
+ HANDOFF_V97I = Path(
+     r'E:\qq\dada_ios_handoff_20261228.zip\dada_ios_handoff_20261228\handoff-20261228\scripts\v97i-dsu-fixed'
+ )
+-KEY = Path.home() / '.ssh/LOCAL_BUILD_KEY'
+-KH = CUR / 'work/v99/vm.known_hosts'
+-HOST = 'BUILD_USER@BUILD_HOST'
+-
+ INSTALL_NAME = '/redwood/lib/libdada-camera-media.dylib'
+ 
+ os.environ['DADA_K90_KERNEL'] = str(K90_KERN)
+@@ -1949,20 +1946,11 @@
+             for p in sorted(stage.iterdir()):
+                 tf.add(p, p.name)
+ 
+-    ssh_opts = ['-i', str(KEY), '-o', f'UserKnownHostsFile={KH}', '-o', 'StrictHostKeyChecking=yes']
+-    ssh = ['ssh', *ssh_opts, HOST]
+-    remote = subprocess.check_output([*ssh, 'mktemp -d /dev/shm/dada-cam.XXXXXXXX'], text=True).strip()
+-    if not re.fullmatch(r'/dev/shm/dada-cam\.[a-zA-Z0-9]+', remote):
+-        raise RuntimeError('Invalid camera build directory')
+     out_dylib = WORK / 'libdada-camera-media-v103.dylib'
+     preload = WORK / 'libdada-camera-preload.dylib'
+-    try:
+-        subprocess.run(['scp', *ssh_opts, str(tgz), f'{HOST}:{remote}/'], check=True)
+-        subprocess.run([*ssh, f'cd {remote} && tar xzf v103-cam-src.tgz && bash run_cam.sh'], check=True)
+-        for dest in (out_dylib,preload):
+-            subprocess.run(['scp', *ssh_opts, f'{HOST}:{remote}/{dest.name}', str(dest)], check=True)
+-    finally:
+-        subprocess.run([*ssh, f'cd {remote} && find . -maxdepth 1 -type f -delete && cd / && rmdir {remote}'], check=False)
++    products = build(tgz, 'bash run_cam.sh', [out_dylib.name, preload.name])
++    for dest in (out_dylib, preload):
++        dest.write_bytes(products[dest.name])
+     helper = preload.read_bytes()
+     assert b'__interpose' in helper and b'_FigCapturePreloadShaders' in helper and b'cm_stub.dylib' not in helper
+     assert b'/System/Library/PrivateFrameworks/CMCapture.framework/CMCapture' in helper
+--- a/v103_patches.py
++++ b/v103_patches.py
+@@ -138,6 +138,10 @@
+ 
+ def patch_modem_v103(s: str) -> str:
+     """Disable en1 auto-smoke under dada_cc=1 (frees mux=4 for SIM 0 IMS) and reserve [80..96 MiB) lowdma for FastRPC."""
++    # The status publisher copies the full arrays, including the tail after NUL.
++    for var, field in (('sbuf','uim_slots'),('cbuf','uim_cards')):
++        decl = f'char {var}[sizeof(obs->{field})]'
++        s = r1(s, decl + ';', decl + ' = {0};', 'modem:clear_' + field)
+     # 1. Disable en1 auto-smoke stealing mux=4 when CommCenter bridge is active
+     s = r1(
+         s,
+@@ -1015,9 +1019,12 @@
+         '\t\t\tfShown[slot].staleStreak = 0;\n'
+         '\t\t}\n'
+         '\t\tfShown[slot].drawn = curDrawn;',
+-        '\t\tobserved[layer] = curDrawn;',
++        '',
+         'fb:v103u_defer_fshown_record',
+     )
++    s = r1(s, 'MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)',
++           'MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS, observed[layer])',
++           'fb:record_completed_draw')
+     s = r1(
+         s,
+         '\tdrawn = mach_absolute_time();\n'
+@@ -2240,8 +2247,39 @@
+ 
+ 
+ def patch_cpu_cam_streaming_v103(s: str) -> str:
++    key = 'extern bool hakios_dada_gpu_set_speed(uint32_t index);'
++    s = r1(s, key, key + '\nextern bool hakios_dada_gpu_set_thermal_cap(uint32_t cap_idx);', 'cpu:gpu_cap_decl')
++    key = '\t\t(void)hakios_dada_gpu_set_speed(gpu);'
++    s = r1(s, key, '\t\t(void)hakios_dada_gpu_set_thermal_cap(gpu_cap);\n' + key, 'cpu:gpu_boot_cap')
++    # Keep the gaming window for profile 2. Use the v78 balanced stages on
++    # ordinary touches, independent of the shorter motion floor below.
++    s = r1(s, '\t} else {\n\t\ts1_ms = 350u;\n\t\ts2_ms = 1000u;\n\t}',
++           '\t} else {\n\t\ts1_ms = 240u;\n\t\ts2_ms = 700u;\n\t}', 'cpu:balanced_touch_v78')
++    s = r1(s, 'if (want != gpu && hakios_dada_gpu_set_speed(want))',
++           'if ((want != gpu || gpu_relimit) && hakios_dada_gpu_set_speed(want))', 'cpu:gpu_relimit')
+     s = r1(s,'uint32_t level[4], cap[4], down[4] = { 0 }','uint32_t level[4] = { 0 }, cap[4] = { 0 }, down[4] = { 0 }','cpu:initial_levels')
+     """Wire hakios_dada_camera_streaming() + unlock SM8750 1100 MHz GPU cap + disable sluggish gov_ease/prime_rest defaults."""
++    # RedMagic v78 passive startup guard. A short touch wake must not undo
++    # the hot boot ceiling. Keep the smaller of the boot and battery limits.
++    key = 'static inline uint32_t\ndada_cpu_thermal_soft_cap_lvl_w46('
++    s = r1(s, key, r"""
++static inline bool
++dada_boot_hot(bool was_hot, uint32_t uptime_s, int32_t soc_dc)
++{
++	if (uptime_s >= DADA_BOOT_THERM_WINDOW_S_W25 || soc_dc <= -2000 || soc_dc >= 1500) return false;
++	return soc_dc >= (was_hot ? DADA_STEADY_SOFT_L2_DC_W46 : DADA_STEADY_SOFT_L3_DC_W46);
++}
++
++""" + key, 'cpu:hot_boot')
++    key = '\t\tuint32_t eff_cap[4] = { 0 };'
++    s = r1(s, key, '\t\tboot_hot = nx789j && g_cpu_profile == 1 && eff_mode == 1 &&\n'
++                   '\t\t    dada_boot_hot(boot_hot, gov_uptime_s, temp);\n' + key, 'cpu:hot_boot_tick')
++    key = '\t\t\tif (b_khz != 0u) {'
++    s = r1(s, key, r"""			if (boot_hot && d <= 1u) {
++				uint32_t boot_khz = d == 0u ? DADA_BOOT_PERF_BASE_KHZ_W25 : DADA_BOOT_PRIME_BASE_KHZ_W25;
++				b_khz = b_khz == 0u ? boot_khz : MIN(b_khz, boot_khz);
++			}
++""" + key, 'cpu:hot_boot_ceiling')
+     # Shorten the ramp for frame preparation. Keep battery and thermal caps downstream.
+     anchor = 'uint32_t eff_boost = dada_cpu_touch_boost_khz_v28(eff_mode, g_cpu_profile, boost_khz, d, touch_stage);'
+     s = r1(s, anchor, anchor + r'''
+@@ -2755,7 +2793,7 @@
+         '\treturn (feed > base) ? feed : base;\n'
+         '}\n\n'
+         'static inline uint32_t\n'
+-        'dada_batt_therm_tier_w66(struct dada_therm_smooth_state_w66 *st, bool enabled, int profile,\n'
++        'dada_batt_therm_tier_w66(struct dada_therm_smooth_state_w66 *st, bool enabled, bool paced, int profile,\n'
+         '    int fan_duty, int32_t batt_dc, uint32_t uptime_s, uint32_t prev_tier)\n'
+         '{\n'
+         '\tif (!enabled || batt_dc <= -2000 || batt_dc > 1000) {\n'
+@@ -2766,6 +2804,7 @@
+         '\tint32_t up[6];\n'
+         '\tif (profile == 2 || fan_duty >= 80) { up[0]=418; up[1]=430; up[2]=440; up[3]=448; up[4]=454; up[5]=460; }\n'
+         '\telse if (fan_duty >= 40) { up[0]=412; up[1]=424; up[2]=435; up[3]=444; up[4]=451; up[5]=457; }\n'
++        '\telse if (paced) { up[0]=400; up[1]=412; up[2]=424; up[3]=434; up[4]=444; up[5]=455; }\n'
+         '\telse { up[0]=405; up[1]=418; up[2]=430; up[3]=440; up[4]=448; up[5]=455; }\n'
+         '\tuint32_t target = prev_tier;\n'
+         '\tfor (uint32_t t = DADA_THERM_W66_MAX_TIER; t >= 1u; t--) {\n'
+@@ -2794,9 +2833,20 @@
+         '\treturn 0u;\n'
+         '}\n\n'
+         'static inline void\n'
+-        'dada_batt_therm_caps_w66(uint32_t tier, int profile, int fan_duty, bool gpu_sustained,\n'
++        'dada_batt_therm_caps_w66(uint32_t tier, bool paced, int profile, int fan_duty, bool gpu_sustained,\n'
+         '    struct dada_batt_therm_caps *out)\n'
+         '{\n'
++        '\t/* v78 W73 passive branch only. Retain legacy and gaming profiles. */\n'
++        '\tif (paced && profile != 2 && fan_duty < 40) {\n'
++        '\t\tstatic const uint32_t perf[]  = {0, 2572800, 2400000, 2227200, 1996800, 1785600, 1363200};\n'
++        '\t\tstatic const uint32_t prime[] = {0, 2880000, 2668800, 2476800, 2246400, 1958400, 1478400};\n'
++        '\t\tstatic const uint8_t gpu[]    = {0, 11, 10, 9, 8, 7, 5};\n'
++        '\t\tstatic const uint8_t touch[]  = {0, 0, 1, 1, 2, 2, 3};\n'
++        '\t\ttier = MIN(tier, DADA_THERM_W66_MAX_TIER);\n'
++        '\t\tout->perf_max_khz = perf[tier]; out->prime_max_khz = prime[tier];\n'
++        '\t\tout->gpu_max_idx = gpu[tier]; out->touch_cap = touch[tier];\n'
++        '\t\treturn;\n'
++        '\t}\n'
+         '\tbool high_headroom = (profile == 2 || fan_duty >= 80);\n'
+         '\tbool game_bias = high_headroom || (gpu_sustained && fan_duty >= 40);\n'
+         '\tout->perf_max_khz = 0u; out->prime_max_khz = 0u; out->gpu_max_idx = 0u; out->touch_cap = 0u;\n'
+@@ -2844,6 +2894,7 @@
+         s,
+         '\tbool gpu_sustained = false;',
+         '\tbool gpu_sustained = false;\n'
++        '\tbool boot_hot = false;\n'
+         '\tstruct dada_therm_smooth_state_w66 therm_w66_st = { 0u, 0u, 0u, 0u, 0u };\n'
+         '\tuint32_t therm_tier_w66 = 0u;\n'
+         '\tstruct dada_game_pace_state_w73 gp_w73_st = { 0u, 0u, 0u, { 0u, 0u, 0u } };\n'
+@@ -2898,7 +2949,8 @@
+         '\t\t\t\t\tuint32_t next_blvl;\n'
+         '\t\t\t\t\tif (use_w66) {\n'
+         '\t\t\t\t\t\tuint32_t next_tier = dada_batt_therm_tier_w66(&therm_w66_st,\n'
+-        '\t\t\t\t\t\t    g_batt_therm_en != 0, g_cpu_profile, fan_duty_now,\n'
++        '\t\t\t\t\t\t    g_batt_therm_en != 0, __atomic_load_n(&g_game_pace_w73, __ATOMIC_ACQUIRE) != 0,\n'
++        '\t\t\t\t\t\t    g_cpu_profile, fan_duty_now,\n'
+         '\t\t\t\t\t\t    batt_dc, therm_uptime_s, therm_tier_w66);\n'
+         '\t\t\t\t\t\tif (next_tier != therm_tier_w66) {\n'
+         '\t\t\t\t\t\t\tsay("the governor: w66 smooth_therm T%u -> T%u (batt=%d.%d C iOS_cap=%d C profile=%d fan=%d%% gbr=%u)\\n",\n'
+@@ -2961,9 +3013,12 @@
+         '\t\t\t    g_cpu_profile, fan_duty_now, &bcaps);\n'
+         '\t\t}',
+         '\t\tstruct dada_batt_therm_caps bcaps;\n'
++        '\t\tbool use_w73 = nx789j && __atomic_load_n(&g_game_pace_w73, __ATOMIC_ACQUIRE) != 0;\n'
++        '\t\tbool frame_pacing = use_w73 && eff_mode == 1 && g_cpu_profile == 1 && !cam_live && !panel_dark &&\n'
++        '\t\t    g_gpu_therm_v78 && gpu_speeds > 11u && gpu_low <= 11u && gpu_mhz[11] == 900u && hakios_fb_presented != NULL;\n'
+         '\t\tbool use_w66_caps = nx789j && (__atomic_load_n(&g_therm_smooth_w66, __ATOMIC_ACQUIRE) != 0);\n'
+         '\t\tif (use_w66_caps) {\n'
+-        '\t\t\tdada_batt_therm_caps_w66(g_batt_therm_en != 0 ? therm_tier_w66 : 0u,\n'
++        '\t\t\tdada_batt_therm_caps_w66(g_batt_therm_en != 0 ? therm_tier_w66 : 0u, use_w73,\n'
+         '\t\t\t    g_cpu_profile, fan_duty_now, gpu_sustained, &bcaps);\n'
+         '\t\t\tif (therm_slew_outer_w66) {\n'
+         '\t\t\t\tbool emerg_w66 = (g_batt_therm_en != 0 && therm_tier_w66 >= DADA_THERM_W66_MAX_TIER);\n'
+@@ -3029,10 +3084,10 @@
+         '\t\t\tuint64_t burst_floor_khz = dada_cpu_burst_floor_khz_v78(g_gpu_feed_floor != 0, eff_mode, g_cpu_profile, d,\n'
+         '\t\t\t    feed_busy_w58, knee_khz, panel_dark, g_batt_therm_en != 0 ? batt_therm_lvl : 0u,\n'
+         '\t\t\t    touch_since_ns, gburst_since_ns, gpu_sustained);\n'
+-        '\t\t\tif (__atomic_load_n(&g_game_pace_w73, __ATOMIC_ACQUIRE) != 0) {\n'
++        '\t\t\tif (use_w73) {\n'
+         '\t\t\t\tbool cpu_saved_w73 = false;\n'
+         '\t\t\t\tbool gburst_cpu_w73 = (!panel_dark && gburst_since_ns < DADA_GPU_BURST_CPU_WIN_NS_W23E);\n'
+-        '\t\t\t\tuint32_t gp_cap_cpu = (gpu_sustained && !panel_dark) ? gp_w73_st.cap_idx : 0u;\n'
++        '\t\t\t\tuint32_t gp_cap_cpu = (frame_pacing && gpu_sustained) ? gp_w73_st.cap_idx : 0u;\n'
+         '\t\t\t\tburst_floor_khz = dada_cpu_burst_floor_khz_w73(burst_floor_khz, true, g_cpu_profile, d,\n'
+         '\t\t\t\t    cpu_demand_khz[d], panel_dark, gburst_cpu_w73, gp_cap_cpu, batt_dc, &cpu_saved_w73);\n'
+         '\t\t\t\tif (cpu_saved_w73 && !short_sample) {\n'
+@@ -3071,18 +3126,13 @@
+         '\t\t\t          gpu_low, eff_gpu_cap, eff_gpu_boost, eff_gpu_mid, gpu_speeds, &gpu_down);',
+         'cpu:v103s_gpu_v78_bridge_v79',
+     )
+-    s = r1(
+-        s,
+-        '\t\t\tif (short_sample && (touch_woken || gpu_burst_woken)) {\n'
+-        '\t\t\t\twant = dada_short_sample_floor_lvl_w32(want, gpu, eff_gpu_cap);\n'
+-        '\t\t\t}',
+-        '\t\t\tif (short_sample && (touch_woken || gpu_burst_woken)) {\n'
+-        '\t\t\t\twant = dada_short_sample_floor_lvl_w32(want, gpu, eff_gpu_cap);\n'
+-        '\t\t\t}\n'
++    # v78: decide the frame cap before either path consumes it. The controller
++    # takes the uncapped thermal limit as input each tick, so it can release.
++    key = '\t\t\tuint32_t eff_blvl_gpu = (g_batt_therm_en != 0) ? batt_therm_lvl : 0u;'
++    s = r1(
++        s, key,
+         '\t\t\t/* V103q Wave-73: frame-paced GPU OPP ceiling for sustained 30/60/90/120 FPS loads */\n'
+-        '\t\t\tif (__atomic_load_n(&g_game_pace_w73, __ATOMIC_ACQUIRE) != 0 && eff_mode == 1 &&\n'
+-        '\t\t\t    g_cpu_profile == 1 && gpu_sustained && !cam_live && !panel_dark &&\n'
+-        '\t\t\t    hakios_fb_presented != NULL && eff_gpu_cap > gpu_low) {\n'
++        '\t\t\tif (frame_pacing && gpu_sustained && eff_gpu_cap > gpu_low) {\n'
+         '\t\t\t\tif (dada_game_pace_fast_release_w73(&gp_w73_st, gburst_active, gpu_busy, gpu_ema)) {\n'
+         '\t\t\t\t\t__atomic_add_fetch(&g_stat_gp_releases_w73, 1ull, __ATOMIC_RELAXED);\n'
+         '\t\t\t\t\tgp_frame_start = 0ull;\n'
+@@ -3107,15 +3157,16 @@
+         '\t\t\t\t\t\tgp_frame_start = now; gp_frames_start = f_now; gp_wait_start = wait_t; gp_slow_start = slow_t;\n'
+         '\t\t\t\t\t}\n'
+         '\t\t\t\t}\n'
+-        '\t\t\t\tif (gp_w73_st.cap_idx != 0u && want > gp_w73_st.cap_idx) {\n'
+-        '\t\t\t\t\twant = gp_w73_st.cap_idx;\n'
++        '\t\t\t\tif (gp_w73_st.cap_idx != 0u) {\n'
++        '\t\t\t\t\teff_gpu_cap = MIN(eff_gpu_cap, MAX(gpu_low, gp_w73_st.cap_idx));\n'
+         '\t\t\t\t}\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tgp_w73_st.cap_idx = 0u; gp_w73_st.spare_us = 0u; gp_w73_st.fps_band = 0u; gp_frame_start = 0ull;\n'
+         '\t\t\t}\n'
+         '\t\t\tg_stat_gp_cap_idx_w73 = gp_w73_st.cap_idx;\n'
+         '\t\t\tg_stat_gp_cap_mhz_w73 = (gp_w73_st.cap_idx != 0u && gp_w73_st.cap_idx < gpu_speeds) ? gpu_mhz[gp_w73_st.cap_idx] : 0u;\n'
+-        '\t\t\tg_stat_gp_band_w73 = gp_w73_st.fps_band;',
++        '\t\t\tg_stat_gp_band_w73 = gp_w73_st.fps_band;\n'
++        '\t\t\tbool gpu_relimit = hakios_dada_gpu_set_thermal_cap(eff_gpu_cap);\n' + key,
+         'cpu:w73_wire_gpu_pace',
+     )
+     s = r1(
+@@ -3126,7 +3177,7 @@
+         '\t\t\tuint32_t base_target_ib = dada_ddr_target_ib_v78(g_gpu_therm_v78 != 0, eff_mode, panel_dark, cam_live, touch_stage,\n'
+         '\t\t\t    compute_burst, gburst_active, gpu_sustained, gpu, gpu_busy, gpu_ema, level[0], p0_khz, busy[0], p0_dem,\n'
+         '\t\t\t    p1_lvl, p1_khz, p1_busy, p1_dem, peak_ib, ddr_active_ib, ddr_idle_ib, ddr_dark_ib);\n'
+-        '\t\t\tif (__atomic_load_n(&g_game_pace_w73, __ATOMIC_ACQUIRE) != 0) {\n'
++        '\t\t\tif (use_w73) {\n'
+         '\t\t\t\tbool ddr_saved_w73 = false;\n'
+         '\t\t\t\tbase_target_ib = dada_ddr_target_ib_w73(base_target_ib, true, g_cpu_profile, panel_dark,\n'
+         '\t\t\t\t    gburst_active, gp_w73_st.cap_idx, gpu_ema, batt_dc, ddr_active_ib, &ddr_saved_w73);\n'
+@@ -3218,6 +3269,12 @@
+ 
+ 
+ def patch_fw_memory_v105(s: str) -> str:
++    # The channel also forwards partial H4 packets. Read the opcode only
++    # after checking the command header, even when the vendor shim is off.
++    event = '\tconst uint8_t event[7] = { 0x04, 0x0e, 0x04, 0x01, packet[1], packet[2], 0x00 };\n'
++    s = r1(s, event, '', 'bt:defer_event')
++    opcode = '\tif ((packet[2] & 0xfc) != 0xfc) {'
++    s = r1(s, opcode, event + opcode, 'bt:checked_event')
+     # Keep the driver's long-lived fw_get ABI. The two synchronous readers
+     # must return each allocation to the matching allocator, on every exit.
+     key = 'static uint8_t *\nfw_file(const char *name, uint32_t *size)\n{'
+@@ -4948,45 +5005,59 @@
+ }
+ 
+ """ + key,'gpu:publication_window')
+-    s = r1(s,'uint32_t fence = __atomic_load_n(&surface->drawn, __ATOMIC_ACQUIRE);',
+-           'uint32_t fence = gpuPublishedDraw(surface);','gpu:read_published')
+     key = '\tdada_gpu_next_ring(fYields ? 1 : 0);\n\trequest->fence = redwood_gpu_submit('
+     s = r1(s,key,'\t__atomic_store_n(&gpuPublishing, true, __ATOMIC_SEQ_CST);\n'+key,'gpu:publishing')
+     key = '\tstruct gpu_zpool_batch zbatch;\n\tzbatch.count = 0;'
+     s = r1(s,key,'\t__atomic_store_n(&gpuPublishing, false, __ATOMIC_RELEASE);\n'+key,'gpu:published')
+-    start = s.index('\t/* Snapshot ring fences briefly under gGPULock')
++    start = s.index('bool\nMiniIOSurfaceDrawn(')
+     end = s.index('\n}', start)
+-    s = s[:start] + r"""	uint64_t timeout_us = MIN(milliseconds, (uint64_t)GPU_PATIENCE_MS) * 1000u;
+-	if (!dada_gpu_rings()) {
+-		if (!redwood_gpu_ready()) return true;
+-		/* Recheck publication after waiting. A new draw shares the original deadline. */
+-		uint64_t began = mach_absolute_time();
+-		for (;;) {
+-			if (!redwood_gpu_done(fence)) {
+-				uint64_t ns;
+-				absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+-				uint64_t used = ns / NSEC_PER_USEC;
+-				if (used >= timeout_us || !gpuWaitLockFree(fence, timeout_us - used)) return false;
++    s = s[:start] + r"""bool
++MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds, uint32_t &observed)
++{
++	uint64_t began = mach_absolute_time();
++	uint64_t timeout_us = MIN(milliseconds, (uint64_t)GPU_PATIENCE_MS) * 1000u;
++	uint32_t fence = gpuPublishedDraw(surface);
++	if (fence == 0 || gGPULock == NULL) {
++		observed = fence;
++		return true;
++	}
++	/* A concurrent submit can replace either ticket while we sleep. The display
++	 * records only the generation we checked, with one deadline for all retries. */
++	for (;;) {
++		uint64_t ns;
++		if (dada_gpu_rings()) {
++			uint32_t raw[2], uniq[2];
++			IOLockLock(gGPULock);
++			bool ready = redwood_gpu_ready();
++			fence = __atomic_load_n(&surface->drawn, __ATOMIC_ACQUIRE);
++			raw[0] = surface->drawnOn[0];
++			raw[1] = surface->drawnOn[1];
++			IOLockUnlock(gGPULock);
++			if (!ready) {
++				observed = fence;
++				return true;
+ 			}
+-			uint32_t latest = gpuPublishedDraw(surface);
+-			if (latest == fence || latest == 0) return true;
+-			uint64_t ns;
++			uint32_t count = redwood_dedup_fences(raw, 2u, uniq);
+ 			absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+-			if (ns / NSEC_PER_USEC >= timeout_us) return false;
+-			fence = latest;
++			uint64_t used = ns / NSEC_PER_USEC;
++			if (!gpuWaitListLockFree(uniq, count, used < timeout_us ? timeout_us - used : 0)) return false;
++		} else if (!redwood_gpu_ready()) {
++			observed = fence;
++			return true;
++		} else if (!redwood_gpu_done(fence)) {
++			absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
++			uint64_t used = ns / NSEC_PER_USEC;
++			if (used >= timeout_us || !gpuWaitLockFree(fence, timeout_us - used)) return false;
+ 		}
+-	}
+-	/* The pair still needs one consistent snapshot. */
+-	IOLockLock(gGPULock);
+-	ready = redwood_gpu_ready();
+-	if (ready) {
+-		raw[0] = surface->drawnOn[0];
+-		raw[1] = surface->drawnOn[1];
+-	}
+-	IOLockUnlock(gGPULock);
+-	if (!ready) return true;
+-	ucnt = redwood_dedup_fences(raw, 2u, uniq);
+-	return gpuWaitListLockFree(uniq, ucnt, timeout_us);""" + s[end:]
++		uint32_t latest = gpuPublishedDraw(surface);
++		if (latest == fence || latest == 0) {
++			observed = latest;
++			return true;
++		}
++		absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
++		if (ns / NSEC_PER_USEC >= timeout_us) return false;
++		fence = latest;
++	}""" + s[end:]
+     # Transfer existing refs, never a pointer to a reusable handle. Unmap and
+     # address recycling stay serialized. Do not defer terminal timeouts.
+     key = 'struct gpu_zpool_batch {'
+@@ -5121,6 +5192,47 @@
+ 
+ 
+ def patch_gpu_cache_v103(s: str) -> str:
++    # NX789J v78 shares a live ceiling with the submit path. Keep Dada's
++    # cutoff and temperature sources. A task already waiting for the speed
++    # lock has to see a new, lower ceiling before sending its bus vote.
++    key = 'static bool gpu_apply_effective_speed_ex(uint32_t requested, bool wake_idle_bw);'
++    s = r1(s, key, r"""static uint32_t gpu_therm_cap_idx;
++
++static inline uint32_t
++gpu_auto_cap_idx(void)
++{
++	uint32_t top = GPU_SPEEDS > 1u ? GPU_SPEEDS - 1u : 1u;
++	uint32_t thermal = __atomic_load_n(&gpu_therm_cap_idx, __ATOMIC_ACQUIRE);
++	uint32_t limit = __atomic_load_n(&gpu_max_idx, __ATOMIC_ACQUIRE);
++	if (gpu_boot_cap_idx && gpu_boot_cap_idx < top) top = gpu_boot_cap_idx;
++	if (thermal && thermal < top) top = thermal;
++	return limit && limit < top ? limit : top;
++}
++
++bool hakios_dada_gpu_set_thermal_cap(uint32_t cap_idx);
++bool
++hakios_dada_gpu_set_thermal_cap(uint32_t cap_idx)
++{
++	uint32_t cap = cap_idx >= 1u && cap_idx < GPU_SPEEDS ? cap_idx : 0u;
++	uint32_t old = __atomic_load_n(&gpu_therm_cap_idx, __ATOMIC_ACQUIRE);
++	if (cap != old) __atomic_store_n(&gpu_therm_cap_idx, cap, __ATOMIC_RELEASE);
++	return cap != old || __atomic_load_n(&gpu_cur_speed, __ATOMIC_ACQUIRE) > gpu_auto_cap_idx();
++}
++
++""" + key, 'gpu:live_thermal_cap')
++    for indent, var in (('\t\t\t','top_sp'), ('\t\t','top_sp'), ('\t\t','btop')):
++        old = (f'{indent}uint32_t {var} = GPU_SPEEDS > 1u ? GPU_SPEEDS - 1u : 1u;\n'
++               f'{indent}if (gpu_boot_cap_idx >= 1u && gpu_boot_cap_idx < {var}) {{\n'
++               f'{indent}\t{var} = gpu_boot_cap_idx;\n{indent}}}')
++        s = r1(s, old, f'{indent}uint32_t {var} = gpu_auto_cap_idx();', 'gpu:cap_' + var)
++    for key in ('__ATOMIC_RELAXED), gpu_boot_cap_idx,',
++                'gpu_boot_cap_idx, __atomic_load_n(&gpu_lock_idx,',
++                'req_sp, gpu_active_floor_cfg, gpu_boot_cap_idx,',
++                'gpu_active_floor_cfg, cur_sp, gpu_boot_cap_idx,',
++                'gpu_active_hold_ms, gpu_boot_cap_idx, GPU_SPEEDS);'):
++        s = r1(s, key, key.replace('gpu_boot_cap_idx', 'gpu_auto_cap_idx()'), 'gpu:cap_wake')
++    key = '\tuint32_t cur = __atomic_load_n(&gpu_cur_speed, __ATOMIC_RELAXED);\n\tbool dark_or_idle = gpu_panel_is_dark()'
++    s = r1(s, key, '\tmax_i = gpu_auto_cap_idx();\n\tif (eff > max_i) eff = max_i;\n' + key, 'gpu:cap_vote')
+     # NX789J active-floor accounting exists only in times_add_rings(). Give
+     # single-queue UI work the same duration classifier, without the ring-1
+     # launch boost, bypassing governor caps or waking a sleeping engine.
+@@ -5226,6 +5338,9 @@
+ 
+ def patch_miniiosurface_h_v103(s: str) -> str:
+     """Export non-blocking MiniIOSurfaceDrainKept(tryLock) for Wave-67 Jetsam/GPU reclaim."""
++    s = r1(s, 'MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds);',
++           'MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds, uint32_t &observed);',
++           'surface:completed_draw')
+     s = r1(s, 'return kpixels + info.offset;',
+            'return kpixels && info.offset < info.allocSize ? kpixels + info.offset : NULL;',
+            'surface:base_before_offset')
+--- a/pack_v103.py
++++ b/pack_v103.py
+@@ -42,7 +42,7 @@
+ V102 = CUR / 'work/v102'
+ WORK = Path(__file__).resolve().parent
+ import gpu106
+-OUT_DIR = gpu106.BASE / 'outputs/V106c'
++OUT_DIR = gpu106.BASE / 'outputs/V107'
+ 
+ sys.path.insert(0, str(OLD_ROOT / 'work/v98/tools'))
+ sys.path.insert(0, str(OLD_ROOT / 'work/v98/base-dada/userland/tools/apfs'))
+@@ -835,20 +835,24 @@
+         'fbwidth=1206', 'fbheight=0', 'fb_hz=120', 'fb_dcs=4', 'dadascan=1', 'dadascan_zc=1', 'dadascan_dd=1',
+         'fb_scanout_parallel=1', 'fb_threads=4',
+         'dadatouch=1', 'touch_poll_us=2000', 'touch_spi_hz=12000000', 'dadabuttons=1',
+-        # V106c: single queue by default in the kernel. --dual-ring is an explicit comparison.
+-        'dadagpu=6', 'dadagpu_keep=1', 'metal=1', 'sample=0',
+-        'caenv=CA_DISABLE_INLINE_SDFS=1', 'dada_rpmh=1', 'dadacpu=3', 'dadacpu_profile=1', 'tu-autotune=1',
++        # Override the old Dada single-ring default without replacing its
++        # kernel. Both keep and the CPU profile default to 1 in this build.
++        'dadagpu=6', 'dadagpu_preempt=1', 'metal=1', 'sample=0',
++        'caenv=CA_DISABLE_FILTER_MERGING=1', 'caenv=CA_DISABLE_INLINE_SDFS=1',
++        'dada_rpmh=1', 'dadacpu=3', 'tu-autotune=0',
+         'adsp=1', 'dadaadsp=1', 'dada_imu_orient=1', 'dadagauge=1', 'dadaamp=1', 'dadaaudio=2', 'dadamic=3',
+         'dadawifi=4', 'dadawifi_swctrl=1', 'dadawifi_antshare=1', 'dadawifi_credits=1',
+-        'dadahaptic=1', 'torch=3', 'cam=5', 'm2v-dyn-fb=1',
+-        'psci_idle=2', 'pandora_tu_debug=nocb', 'core0_idle=2',
++        'dadahaptic=1', 'torch=3', 'cam=5',
++        # G66 already selects nocb with no override. Leave room for the
++        # two CA values and the longest USB diagnostic option.
++        'psci_idle=2', 'core0_idle=2',
+         'bb=1', 'bb_efs=1', 'bb_ipa=1', 'bb_uim_prov=1', 'dada_cc=1', 'dada_slot=1',
+         'mpss_keep=1', 'mpss_probe=5', 'mpss_probe_delay=15', 'mpss_ssr_max=2',
+         'exec_deny=PerfPowerServices,nearbyd,gpsd,AssetCacheLocatorService,powerlogHelperd,bluetoothd,analyticsd',
+         f'epoch={now}',
+     ]
+     cmd = update_cmdline(' '.join(tokens), standalone=True)
+-    keys = [t.split('=')[0] for t in cmd.split() if '=' in t]
++    keys = [t.rsplit('=',1)[0] if t.startswith('caenv=') else t.split('=',1)[0] for t in cmd.split() if '=' in t]
+     assert len(keys) == len(set(keys))
+     assert len(cmd) <= 920 and len(cmd) <= MAX_CMDLINE_BYTES, f'cmdline too long: {len(cmd)}'
+     print(f'Standalone cmdline ({len(cmd)} B / {MAX_CMDLINE_BYTES} B):\n  {cmd}')
+--- a/launch_v103_7core.py
++++ b/launch_v103_7core.py
+@@ -10,7 +10,7 @@
+ import time
+ 
+ HERE = Path(__file__).resolve().parent
+-OUT = HERE if (HERE / 'SHA256SUMS.txt').exists() else Path('F:/dada106/outputs/V106c')
++OUT = HERE if (HERE / 'SHA256SUMS.txt').exists() else Path('F:/dada106/outputs/V107')
+ BOOT_IMG = OUT / 'dada92-usb.img'
+ FB = shutil.which('fastboot.exe') or r'E:\Android\Sdk\platform-tools\fastboot.exe'
+ sys.path.insert(0, str(OUT))
+@@ -55,19 +55,21 @@
+         except subprocess.SubprocessError as exc:
+             print('Log capture failed:', exc)
+             continue
+-        from flow_report import memory_report, growth_report
++        from flow_report import memory_report, growth_report, ring_report
+         log = path.read_bytes().decode('utf-8', 'replace')
+-        with path.with_suffix('.memory.csv').open('w',encoding='utf8',newline='') as out:
+-            memory_report(log,out)
+-        with path.with_suffix('.growth.csv').open('w',encoding='utf8',newline='') as out:
+-            growth_report(log,out)
++        for name, write_report in [('memory', memory_report), ('growth', growth_report), ('rings', ring_report)]:
++            try:
++                with path.with_suffix(f'.{name}.csv').open('w',encoding='utf8',newline='') as out:
++                    write_report(log,out)
++            except OSError as exc:
++                print('Could not save',name,exc)
+         for line in log.splitlines():
+             if any(k in line for k in ('cam-selftest:', 'gpu-owner:', 'gpu-kb:', 'gpu-large:', 'memory-gpu:', 'skipped shader preload', 'capture failed', 'mem-guard denied')):
+                 print(line[:250].encode('ascii', 'replace').decode())
+ 
+ 
+ def monitor_flow(directory):
+-    from flow_report import EVENT, report, shutdown_seen, memory_report, growth_report
++    from flow_report import EVENT, report, shutdown_seen, memory_report, growth_report, ring_report
+     start = time.monotonic()
+     safe = False
+     last = None
+@@ -116,7 +118,7 @@
+         # Keep the last available evidence even on a partial UI run. Never
+         # let an output error block the camera shutdown fallback above.
+         if log:
+-            for name,write_report in [('growth',growth_report),('memory',memory_report)]:
++            for name,write_report in [('growth',growth_report),('memory',memory_report),('rings',ring_report)]:
+                 try:
+                     with (directory/f'flow.{name}.csv').open('w',encoding='utf8',newline='') as out:
+                         write_report(log,out)
+@@ -134,7 +136,9 @@
+     tests.add_argument('--legacy-clock', action='store_true', help='Explicitly disable display completion timestamps (default)')
+     parser.add_argument('--frame-info', action='store_true', help='Enable V104 display completion timestamps for comparison')
+     tests.add_argument('--legacy-scheduler', action='store_true', help='Use Dada fix16 instead of the RedMagic idle picker')
+-    tests.add_argument('--dual-ring', action='store_true', help='Use V103y GPU preemption for comparison')
++    queues = parser.add_mutually_exclusive_group()
++    queues.add_argument('--dual-ring', action='store_true', help='Use the V107 default compositor queue')
++    queues.add_argument('--single-ring', action='store_true', help='Restore the V106c shared GPU queue')
+     tests.add_argument('--camst', action='store_true', help='Request four raw frames from each camera on boot')
+     tests.add_argument('--camera-ui', action='store_true', help='Lab only: rear, front, rear preview, then lock and stop')
+     tests.add_argument('--ui-flow', '--ui-bench', action='store_true', help='Automatic home, camera, home, Settings and horizontal swipes')
+@@ -144,7 +148,7 @@
+     parser.add_argument('--logs', action='store_true', help='Collect boot logs for 90 seconds')
+     parser.add_argument('--log-dir',type=Path,help='New directory for --logs')
+     args = parser.parse_args()
+-    if args.frame_info and (args.legacy_clock or args.legacy_display or args.legacy_scheduler or args.dual_ring):
++    if args.frame_info and (args.legacy_clock or args.legacy_display or args.legacy_scheduler):
+         parser.error('--frame-info can be combined with camera and UI flows only')
+     if args.log_dir and not args.logs:
+         parser.error('--log-dir requires --logs')
+@@ -160,8 +164,8 @@
+     live_parts = unpack_xnup(blob)
+     if args.extra_ram:
+         require(hashlib.sha256(live_parts['kernel']).hexdigest() ==
+-                '2e2ea073bf89c24f03d45c607d9696923f79b7d0173b225b5a27317870bc31ef',
+-                'Extra RAM requires the checked V106c kernel and its bootstrap page tables')
++                '3e85219ce29663eb0298dab573b38af553382e901ec4eacc3e9e4035009c92db',
++                'Extra RAM requires the checked V107 kernel and its bootstrap page tables')
+     orig_cmd = live_parts['cmdline'].rstrip(b'\0').decode('ascii')
+     extra = [f'epoch={int(time.time())}']
+     test_mode = 5 if args.ui_flow else 4 if args.ui_soak else 3 if args.desktop_only else 2 if args.camera_ui else int(args.camst)
+@@ -175,21 +179,26 @@
+         extra.append('fbfi=1')
+     if args.legacy_scheduler:
+         extra.append('fast_pri=37')
+-    if args.dual_ring:
+-        extra.append('dadagpu_preempt=1')
++    if args.single_ring:
++        extra.append('dadagpu_preempt=0')
+     if test_mode:
+         extra.append(f'camst={test_mode}')
+     live_cmd = update_cmdline(orig_cmd, remove_keys=('camst',), add_args=extra)
+     tokens = live_cmd.split()
++    require([v for v in tokens if v.startswith('dadagpu_preempt=')] ==
++            [f'dadagpu_preempt={int(not args.single_ring)}'], 'Unexpected GPU queue mode')
++    require(sorted(t for t in tokens if t.startswith('caenv=')) ==
++            ['caenv=CA_DISABLE_FILTER_MERGING=1', 'caenv=CA_DISABLE_INLINE_SDFS=1'] and
++            not any(t.startswith('m2v-dyn-fb=') for t in tokens), 'Unexpected display overrides')
+     require([v for v in tokens if v.startswith('tu-autotune=')] ==
+-            ['tu-autotune=4' if args.prefer_gmem else 'tu-autotune=1'], 'GPU mode mismatch')
++            ['tu-autotune=4' if args.prefer_gmem else 'tu-autotune=0'], 'GPU mode mismatch')
+     require(len(live_cmd) <= 920 and all(t in tokens for t in
+             ('bootcpu=2', 'bootdiag=1', 'cam=5', 'dada_imu_orient=1', 'fbwidth=1206', 'fbheight=0'))
+             and 'ufs_native_only=1' not in tokens, 'Invalid USB command line')
+     live_parts['cmdline'] = live_cmd.encode('ascii') + b'\0'
+     live_blob = pack_xnup(live_parts)
+     require(unpack_xnup(live_blob) == live_parts, 'USB payload round trip failed')
+-    print(f'V106c USB OK, {len(live_blob)} bytes, cmdline {len(live_cmd)}/920, camst={test_mode}', flush=True)
++    print(f'V107 USB OK, {len(live_blob)} bytes, cmdline {len(live_cmd)}/920, camst={test_mode}, preempt={int(not args.single_ring)}', flush=True)
+     if args.check:
+         return
+     require(devices() == ['DADA_DEVICE_SERIAL'], 'Connect only Xiaomi 15 (DADA_DEVICE_SERIAL) in Fastboot mode.')
+@@ -209,7 +218,7 @@
+             raise RuntimeError('Timed out waiting for xnuloader')
+         stage(out_bin, live_blob, live_parts, live_cmd)
+     run([FB, '-s', 'xnuloader', 'oem', 'run'], timeout=30)
+-    print('V106c launch requested.', flush=True)
++    print('V107 launch requested.', flush=True)
+     if args.logs:
+         if args.ui_flow:
+             monitor_flow(logs)
+--- a/test_launcher.py
++++ b/test_launcher.py
+@@ -2,7 +2,7 @@
+ from unittest.mock import patch
+ from types import SimpleNamespace
+ import sys,struct,contextlib,io
+-sys.path.insert(0,str(Path('F:/dada106/outputs/V106c').resolve()))
++sys.path.insert(0,str(Path('F:/dada106/outputs/V107').resolve()))
+ import launch_v103_7core as l
+ base=l.unpack_xnup((l.OUT/'v103-dual32-cell-7core.bin').read_bytes())
+ def fake_run(cmd,**kwargs):
+@@ -27,7 +27,7 @@
+         assert calls==['boot','oem','stage','stage','oem']
+         assert parts[0]==base['ramdisk'] and parts[1][32:32+len(base['kernel'])]==base['kernel'] and b'camst=1' in parts[1][-1100:]
+         assert struct.unpack_from('<I',parts[1],4)[0]+8==len(parts[1])
+-for opt, mode in [('',0),('--prefer-gmem',0),('--extra-ram',0),('--legacy-scheduler',0),('--legacy-display',0),('--dual-ring',0),('--legacy-clock',0),('--frame-info',0),('--camera-ui',2),('--desktop-only',3),('--ui-bench',5),('--ui-flow',5),('--ui-soak',4)]:
++for opt, mode in [('',0),('--prefer-gmem',0),('--extra-ram',0),('--legacy-scheduler',0),('--legacy-display',0),('--dual-ring',0),('--single-ring',0),('--legacy-clock',0),('--frame-info',0),('--camera-ui',2),('--desktop-only',3),('--ui-bench',5),('--ui-flow',5),('--ui-soak',4)]:
+     calls=[];parts=[]
+     argv = ['launcher']+([opt] if opt else [])
+     with patch.object(l,'monitor_flow') as monitor,patch.object(l,'run',fake_run),patch.object(l,'devices',side_effect=[['DADA_DEVICE_SERIAL'],['xnuloader']]),patch.object(l.time,'sleep'),patch.object(l.subprocess,'run',return_value=SimpleNamespace(stdout='max-download-size: 0x03f00000',stderr='')),patch.object(sys,'argv',argv),contextlib.redirect_stdout(io.StringIO()):
+@@ -36,12 +36,16 @@
+     assert calls==['boot','oem','stage','stage','oem']
+     cmdline=parts[1][-1100:].split(b'cmdline\0')[-1]
+     assert cmdline.count(b'tu-autotune=')==1
+-    assert (b'tu-autotune=4' if opt=='--prefer-gmem' else b'tu-autotune=1') in cmdline
++    assert cmdline.count(b'caenv=')==2 and b'm2v-dyn-fb=' not in cmdline
++    for option in (b'CA_DISABLE_INLINE_SDFS',b'CA_DISABLE_FILTER_MERGING'):
++        assert b'caenv='+option+b'=1' in cmdline
++    assert (b'tu-autotune=4' if opt=='--prefer-gmem' else b'tu-autotune=0') in cmdline
+     assert (b'camst=' in cmdline) == bool(mode)
+     for flag in (b'fb85=0',b'dpu_us=1000'):
+         assert (flag in cmdline) == (opt == '--legacy-display')
+     assert (b'fast_pri=37' in cmdline) == (opt == '--legacy-scheduler')
+-    assert (b'dadagpu_preempt=1' in cmdline) == (opt == '--dual-ring')
++    assert cmdline.count(b'dadagpu_preempt=')==1
++    assert (b'dadagpu_preempt=0' if opt=='--single-ring' else b'dadagpu_preempt=1') in cmdline
+     assert (b'fbfi=0' in cmdline) == (opt == '--legacy-clock')
+     assert (b'fbfi=1' in cmdline) == (opt == '--frame-info')
+     if mode:assert f'camst={mode}'.encode() in cmdline
+--- a/rebuild.ps1
++++ b/rebuild.ps1
+@@ -18,23 +18,15 @@
+ if ($LASTEXITCODE) { throw 'camera build' }
+ python -B -X utf8 -u work/build_v103.py
+ if ($LASTEXITCODE) { throw 'kernel build' }
+-$opts=@('-i', "$HOME/.ssh/LOCAL_BUILD_KEY", '-o', "UserKnownHostsFile=$old/../v99/vm.known_hosts", '-o','StrictHostKeyChecking=yes')
+-$remote='BUILD_USER@BUILD_HOST'
+-$dir=ssh @opts $remote 'mktemp -d /dev/shm/dada-v103v.XXXXXXXX'
+-if ($dir -notmatch '^/dev/shm/dada-v103v\.[a-zA-Z0-9]+$') {throw "invalid link directory"}
+-scp @opts work/v103-inputs.tgz "${remote}:$dir/"
+-if($LASTEXITCODE){throw 'scp'}
+-ssh @opts $remote "set -e; cd $dir; tar xzf v103-inputs.tgz; ln -s ~/v103-build/kern/ios26-firehose.a .; ln -s ~/v103-build/kern/ios26-pthread.a .; LD64=/home/BUILD_USER/.cache/codex-dada-ios26-20261202/linker/bin/arm64-apple-darwin20.0.0-ld python3 link_v103.py"
+-if($LASTEXITCODE){throw 'link'}
+-scp @opts "${remote}:$dir/v103/radio103-dual32-kernel" work/radio103-dual32-kernel
+-if($LASTEXITCODE){throw 'kernel copy'}
++python -B -X utf8 -u work/build_vm.py
++if ($LASTEXITCODE) { throw 'kernel link' }
+ python -B -X utf8 -u work/build_icon.py
+ if ($LASTEXITCODE) { throw 'icon build' }
+ python -B -X utf8 -u work/build_window.py
+ if ($LASTEXITCODE) { throw 'expanded memory loader' }
+ python -B -X utf8 -u work/pack_v103.py
+ if ($LASTEXITCODE) { throw 'pack' }
+-python -B -X utf8 F:/dada106/outputs/V106c/launch_v103_7core.py --check
++python -B -X utf8 F:/dada106/outputs/V107/launch_v103_7core.py --check
+ if ($LASTEXITCODE) { throw 'USB validation' }
+ python -B -X utf8 work/test_gpu106.py
+ if ($LASTEXITCODE) { throw 'GPU42 package verification' }
+--- a/release.py
++++ b/release.py
+@@ -3,7 +3,7 @@
+ old=Path(sys.argv[1])
+ tag=sys.argv[2]
+ output=Path('outputs')
+-target=(Path('F:/dada106/outputs') if tag in ('V106b','V106c') else output)/tag
++target=(Path('F:/dada106/outputs') if tag in ('V106b','V106c','V107') else output)/tag
+ w=Path('work')
+ files='build_cam_dylib_v103.py build_v103.py camera_preload.c dada_rotate.h test_rotate.c v103_patches.py v103_sensors_stage.py pack_v103.py launch_v103_7core.py Start-USB.cmd'.split()
+ files += ['dada_motion.h','dada_ak7316.inc','test_dada.c','test_launcher.py','rebuild.ps1','release.py','desktop_frames.py']
+@@ -16,8 +16,10 @@
+ files += ['surface_refs.inc','emit_refs.py','test_refs.cpp']
+ files += ['emit_floor.py','test_floor.c']
+ files += ['emit_io.py','test_io.c']
+-if tag in ('V106b','V106c'):
++if tag in ('V106b','V106c','V107'):
+     files += ['gpu106.py','build_window.py','test_window.c','dada_window.h','test_gpu106.py']
++if tag=='V107':
++    files += ['gpu42_import.S','verify_gpu42_import.py','build_vm.py','test_ring.cpp']
+ lines=[]
+ for f in files:
+     src=old/f
+@@ -38,6 +40,11 @@
+         z.write(w/'display-tests'/name)
+     for name in ['test_sched.c','old_picker.inc','picker.inc']:
+         z.write(w/'sched-tests'/name)
++    if tag=='V107':
++        z.write(w/'sched-tests/reference.inc')
++        z.write(w/'display-tests/nx_poll.inc')
++        for name in ('V107-cache.log','V107-ring.log','V107-pace.log','V107-audit.csv'):
++            if (output/name).exists(): z.write(output/name,name)
+     for name in ['test_surfaces.cpp','types.inc','methods.inc','submit.inc','finished.inc','wait.inc','trim.inc']:
+         z.write(w/'surface-tests'/name)
+     for name in ['test_sync.cpp','info.inc','retry.inc','callback.inc']:
+@@ -46,6 +53,9 @@
+         z.write(w/'refs-tests'/name)
+     for name in ['test_floor.c','account.inc','gov.inc']:
+         z.write(w/'floor-tests'/name)
++    if tag=='V107':
++        for name in ('vote.inc','pace.inc','frame.inc','rm_thermal.inc'):
++            z.write(w/'floor-tests'/name)
+     for name in ['test_io.c','driver.inc']:
+         z.write(w/'io-tests'/name)
+     for f in sorted((w/'frame-test').glob('*')):z.write(f)
+@@ -53,7 +63,7 @@
+     z.write(target/'README.md','README.md')
+     for record in (output/(tag+'-离线记录.md'),output/'V105m-manual.csv',output/'V105m-memory.csv'):
+         if record.is_file(): z.write(record,record.name)
+-    if tag in ('V106a','V106b','V106c'):
++    if tag in ('V106a','V106b','V106c','V107'):
+         for name in ('turnip-pvtmem-retry.patch','check_turnip_retry.py','test_turnip_retry.cpp'):
+             z.write(output/name, name)
+     if tag=='V106c':
+@@ -73,7 +83,7 @@
+ with zipfile.ZipFile(usb_tmp,'w',zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+     names=['Start-USB.cmd','launch_v103_7core.py','build_autoboot_rom.py','dada92-usb.img',
+            'v103-dual32-cell-7core.bin','flow_report.py','README.md']
+-    if tag in ('V106b','V106c'):names.append('dada106-extra.img')
++    if tag in ('V106b','V106c','V107'):names.append('dada106-extra.img')
+     for name in names:z.write(target/name,tag+'/'+name)
+     z.writestr(tag+'/SHA256SUMS.txt',''.join(hashlib.sha256((target/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in names))
+ with zipfile.ZipFile(usb_tmp) as z:assert z.testzip() is None
+--- a/build_icon.py
++++ b/build_icon.py
+@@ -1,33 +1,22 @@
+ """Compile the SpringBoard dylib on the configured build VM."""
+ from pathlib import Path
+-import re, subprocess, tempfile
+-from build_cam_dylib_v103 import KEY, KH, HOST
++import tempfile
++from build_vm import build
+ 
+ work = Path(__file__).resolve().parent
+-opt = ['-i', str(KEY), '-o', f'UserKnownHostsFile={KH}', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8']
+-ssh = ['ssh', *opt, HOST]
+-remote = subprocess.check_output([*ssh, 'mktemp -d /dev/shm/dada-icon.XXXXXXXX'], text=True).strip()
+-if not re.fullmatch(r'/dev/shm/dada-icon\.[a-zA-Z0-9]+', remote):
+-    raise ValueError(remote)
+ name = 'libdada-icon-flat.dylib'
+ files = ['dada_icon_flat.m', 'home_pages.h', 'clock_hook.h', 'ui_flow.h']
+-try:
+-    subprocess.run(['scp', *opt, *files, f'{HOST}:{remote}/'], cwd=work, check=True)
+-    subprocess.run([*ssh, f'cd {remote} && clang-21 '
++data = build([work / f for f in files], 'clang-21 '
+         '--ld-path=/home/BUILD_USER/.cache/codex-dada-ios26-20261202/linker/bin/arm64-apple-darwin20.0.0-ld '
+         '-target arm64e-apple-ios16.5 -isysroot /home/BUILD_USER/dada/local-dependencies/iPhoneOS16.5.sdk '
+         '-fblocks -fobjc-arc -O2 -Wall -Werror -dynamiclib '
+         f'-install_name /redwood/lib/{name} -Wl,-adhoc_codesign -o {name} dada_icon_flat.m '
+-        '-framework Foundation -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework UIKit'], check=True)
+-    with tempfile.TemporaryDirectory(dir=work) as td:
+-        target = Path(td) / name
+-        subprocess.run(['scp', *opt, f'{HOST}:{remote}/{name}', str(target)], check=True)
+-        data = target.read_bytes()
+-        if not data.startswith(bytes.fromhex('cffaedfe0c00000102')) or not all(
+-                token in data for token in (bytes.fromhex('fade0cc0'), b'flow104c', b'page104b installed', b'calendarIconImageProviderHasChanged:', name.encode())):
+-            raise ValueError('unexpected dylib')
+-        target.replace(work / name)
+-        print(name, len(data))
+-finally:
+-    subprocess.run([*ssh, f'cd {remote} && rm -f {" ".join(files)} {name} && cd / && rmdir {remote}'], check=False)
+-
++        '-framework Foundation -framework CoreFoundation -framework CoreGraphics -framework QuartzCore -framework UIKit', [name])[name]
++with tempfile.TemporaryDirectory(dir=work) as td:
++    target = Path(td) / name
++    target.write_bytes(data)
++    if not data.startswith(bytes.fromhex('cffaedfe0c00000102')) or not all(
++            token in data for token in (bytes.fromhex('fade0cc0'), b'flow104c', b'page104b installed', b'calendarIconImageProviderHasChanged:', name.encode())):
++        raise ValueError('unexpected dylib')
++    target.replace(work / name)
++    print(name, len(data))
+--- a/flow_report.py
++++ b/flow_report.py
+@@ -107,6 +107,38 @@
+             if skipped and skipped[1]==row[3]: row[12]=skipped[2]
+     if row: writer.writerow(row)
+ 
++def ring_report(log, out):
++    """Only report driver evidence. A requested boot option is not activation."""
++    writer = csv.writer(out, lineterminator='\n')
++    writer.writerow('line event triggered completed faults switch_avg_us switch_max_us desktop app '
++                    'waits budget_ms fullscreen_ms fullscreen_waits fullscreen_timeouts skipped wait_avg_us'.split())
++    switches = re.compile(r'preemption, 10 s: (\d+) triggered, (\d+) completed, (\d+) faulted; '
++                          r'a switch took (\d+) us on average, (\d+) at most; '
++                          r'submissions (\d+) to ring 0, (\d+) to ring 1')
++    sync = re.compile(r'(\d+) Ring-0 compositor submits synced Ring-1 surfaces '
++                      r'\(ms=(\d+) fs_ms=(\d+) fs=(\d+)/(\d+) skipped=(\d+)\), (\d+) us each')
++    found = False
++    for n, line in enumerate(log.splitlines(), 1):
++        data = [''] * 14
++        if 'TWO RINGS, PREEMPTION ON:' in line:
++            event = 'enabled'
++        elif 'preemption:' in line and 'one ring, as before' in line:
++            event = 'fallback'
++        elif 'PREEMPTION FAULTED:' in line:
++            event = 'fault'
++        elif match := switches.search(line):
++            event = 'fault' if 'FAULTED: no more switches' in line else 'switch-window'
++            data[:7] = match.groups()
++        elif match := sync.search(line):
++            event = 'sync-window'
++            data[7:] = match.groups()
++        else:
++            continue
++        writer.writerow([n,event,*data])
++        found = True
++    if not found:
++        writer.writerow(['','unknown',*['']*14])
++
+ def report(log, out, trace=False):
+     rows = analyze(log, trace)
+     writer = csv.writer(out,lineterminator='\n')
+@@ -121,6 +153,7 @@
+         log=Path(sys.argv[1]).read_bytes().decode('utf8','ignore')
+         if '--growth' in sys.argv: growth_report(log,sys.stdout)
+         elif '--memory' in sys.argv: memory_report(log,sys.stdout)
++        elif '--rings' in sys.argv: ring_report(log,sys.stdout)
+         else: report(log,sys.stdout,'--trace' in sys.argv)
+     except ValueError as error:
+         raise SystemExit(str(error))
+--- a/test_flow.py
++++ b/test_flow.py
+@@ -1,5 +1,6 @@
+ """One offline run. No subprocess can be started by this test."""
+ import contextlib
++import csv
+ import io
+ from pathlib import Path
+ from tempfile import TemporaryDirectory
+@@ -47,6 +48,7 @@
+         else:
+             assert not error and (Path(tmp)/'flow.csv').exists()
+         assert (Path(tmp)/'flow.growth.csv').exists() and (Path(tmp)/'flow.memory.csv').exists()
++        assert ',unknown,' in (Path(tmp)/'flow.rings.csv').read_text()
+         assert ('stop' in calls)==stopped,calls
+ 
+ 
+@@ -58,6 +60,33 @@
+     assert out.getvalue().splitlines()[1:] == [
+         '1,SpringBoard,9,0,pvtmem-request,100663296,',
+         '2,cameracaptured,90,2,bo-failure,402653184,0xe00002bd']
++    sample = io.StringIO()
++    report.ring_report('dadagpu_preempt=1\nTWO RINGS, PREEMPTION ON: ring 0 for backboardd\n'
++                       'gpu: preemption, 10 s: 7 triggered, 6 completed, 1 faulted; a switch took 17 us on average, 81 at most; submissions 123 to ring 0, 41 to ring 1\n'
++                       'RedwoodGPU: 100 Ring-0 compositor submits synced Ring-1 surfaces (ms=3 fs_ms=100 fs=91/2 skipped=4), 431 us each\n'
++                       'gpu: PREEMPTION FAULTED: the switch from ring 1\n'
++                       'preemption: no memory for it: one ring, as before\n',sample)
++    rows=list(csv.DictReader(io.StringIO(sample.getvalue())))
++    assert [r['event'] for r in rows]==['enabled','switch-window','sync-window','fault','fallback']
++    assert rows[1]['desktop']=='123' and rows[1]['app']=='41' and rows[1]['faults']=='1'
++    assert rows[2]['fullscreen_waits']=='91' and rows[2]['fullscreen_timeouts']=='2' and rows[2]['wait_avg_us']=='431'
++    assert all(None not in r and None not in r.values() for r in rows)
++    # Manual --logs uses the same driver evidence without launching the UI flow.
++    def manual_read(cmd, **kwargs):
++        assert cmd[1:3] == ['-s', 'xnuloader']
++        if cmd[3]=='get_staged':
++            path=Path(cmd[4])
++            path.write_text('dadagpu_preempt=1\n' + ('TWO RINGS, PREEMPTION ON: ring 0 for backboardd\n'
++                            if path.stem=='boot-08s' else ''))
++        else:
++            assert cmd[3:]==['oem','log']
++    with TemporaryDirectory() as tmp, patch.object(launcher,'devices',return_value=['xnuloader']), \
++         patch.object(launcher,'run',manual_read), patch.object(launcher.time,'sleep'):
++        launcher.collect_logs(Path(tmp))
++        for kind in ('rings','memory','growth'):
++            assert len(list(Path(tmp).glob('boot-*.'+kind+'.csv'))) == 7
++        assert ',enabled,' in (Path(tmp)/'boot-08s.rings.csv').read_text()
++        assert ',unknown,' in (Path(tmp)/'boot-90s.rings.csv').read_text()
+     log=fixture()
+     for suffix,value in [('', ['132','270']), (' will=270', ['132','']), (' library=132 will=270', ['',''])]:
+         rows=report.analyze(log.replace(suffix,''))
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,20 @@
+-# 小米 15 Dada · 23G90 · V106c 离线构建
++# 小米 15 Dada · 23G90 · V107
+ 
+-本版只做电脑端验证。没有 V106c 的实机日志。下文的启动步骤供保留构建记录使用。
++本版在电脑端构建。未连接手机。启动、滑动帧间隔、照片方向、温度和续航还没有本版实测值。
++
++## 从 V106c 到 V107
++
++- 以红魔 NX789J v78 的发布镜像为准，恢复 tu-autotune=0，关闭额外的动态反馈选项，保留两条动画设置。应用和桌面合成默认分开排队，原来的跨队列等待仍然生效。GPU 上限仍由内核设为 1100 MHz，CPU 档位仍为 1。
++- 读取至多 4 MiB 的图形缓存时，提前还原普通顶点、片段着色器。着色器是 GPU 用来计算形状和像素的程序。只有记录不超过 12 KiB、驱动认识结构且主程序和分块绘制程序都不需要临时显存才会提前还原。额外变体、计算任务、旧的无类型记录和更大的缓存留到用时加载。
++- 显示驱动在等待中途收到同一画面的新任务时，重新核对两条队列，只用原有的剩余时间。屏幕显示成功后才记录已经等完的任务编号。超时继续保留上一帧。
++- GPU 接收调频线程算出的实时上限。应用启动、任务加速和降频时都核对它，保留小米原来的温控阈值。手动指定的频率也受最终上限约束。
++- 按红魔 v78 的无风扇档位处理电池温度。正常滑动时，平衡模式的两段加速分别在触摸后 240 和 700 毫秒结束。游戏模式为 350 和 1000 毫秒，节能模式为 180 和 450 毫秒。过热时会提前缩短或取消加速。平衡模式下，开机前 45 秒内芯片达到 86°C 会临时限制 CPU，低于 82°C 或到期解除这项限制。
++- 画面能稳定按时交付时，平衡模式会逐步降低 GPU 频率上限。绘图压力上升会放开这项限制。进相机、关屏或离开平衡模式会清除旧的帧率限制。这个判断不会修改屏幕刷新率。
++- 默认启动器申请 7.75 GiB，带 --extra-ram 的启动器会在条件满足时尝试 8.75 GiB。两者都要另扣 1 MiB 日志区。
++- 保持小米之前的相机、屏幕参数和默认内存。没有启动后台全量预热服务。V106c 的按需读取和内存分配失败恢复逻辑继续用于相应路径。
++- 正常启动运行 Start-USB.cmd。只有需要退回单队列时才使用 Start-USB.cmd --single-ring。它保留 V107 的缓存策略。要完整退回 V106c，重启后用 V106c 的 USB 包。现有 --dual-ring 命令仍受支持。
++- 不要清空手机缓存。已有的无类型缓存首次使用仍可能慢。启动包校验通过无法证明上机流畅度。
++- 手动操作时，--logs 会在每份原始日志旁保存 boot-时间.rings.csv。自动操作时，--ui-flow --logs 会保存 flow.rings.csv。每张表只统计对应日志，重复出现的时间段不能相加。enabled 表示驱动报告双队列已开启，fallback 表示退回单队列，fault 表示运行中切换失败。unknown 表示缺少证据。也可在包目录用 python flow_report.py flow.log --rings 单独读取已有日志。
+ 
+ ## 从 V106b 到 V106c
+ 
+@@ -27,7 +41,7 @@
+ - 原有内存快照增加 gpu-large 行。按进程、大小和标记记录大于等于 32 MiB 的本地图形内存块。mapreq 表示被请求映射的块数，fence 表示有提交编号的块数。两项都不能单独判断内存泄漏。
+ 
+ ## 临时启动
+-Windows 上解压整个 USB 包，在原有的 23G90 环境使用，需 Python 3.10 以上及 fastboot.exe。只支持原来那台小米 15 和已有系统盘。双击 Start-USB.cmd 时手机需单独连接并进入 Fastboot。启动器只临时加载七核系统，不刷分区。正常使用不自动滑动或开相机。重启后可改用保留的 V104d 包。
++Windows 上解压整个 USB 包，在原有的 23G90 环境使用，需 Python 3.10 以上及 fastboot.exe。只支持原来那台小米 15 和已有系统盘。双击 Start-USB.cmd 时手机需单独连接并进入 Fastboot。启动器只临时加载七核系统，不刷分区。正常使用不自动滑动或开相机。重启后可换回保留的 V106c 包。
+ 
+ 只检查文件并在内存中重新组包可运行 `Start-USB.cmd --check`，该命令在查询设备之前退出。
+ 
+@@ -37,7 +51,7 @@
+ 加 --logs 会在 logs 下存放本机原始日志和 flow.csv，原始日志包含设备信息，请勿直接分享。不加 --logs 时临时日志会自动移除。旧的 flow104c 表示沿用的流程标识。first_swap_us 是触摸后首次显示提交的等待时间，不代表画面一定已移动。first_scroll_us 是桌面首次收到滚动回调的延迟。scroll_work_us、visible_us、begin_us、delegate_us 分别是单次回调、可见范围计算、开始滚动和通知桌面的最大耗时，单位微秒，可能互相包含，不能相加。缺少测量数据会单独标记，不算跑通。
+ 
+ ## 从之前版本保留的改动
+-触屏驱动在首次真实移动时就请求滑动频率，手指停住时减少空读，保持原有的温度上限。桌面优先保留前两页图标，图标缓存会区分外观。修正显示模式分配失败后没有释放的问题，拦截未映射的画面，正常启动减少显示日志。保留 V104d 已能工作的前后摄参数和默认单队列。
++触屏驱动在首次真实移动时就请求滑动频率，手指停住时减少空读，保持原有的温度上限。桌面优先保留前两页图标，图标缓存会区分外观。修正显示模式分配失败后没有释放的问题，拦截未映射的画面，正常启动减少显示日志。保留 V104d 的前后摄参数。单队列可用 --single-ring 恢复。
+ 
+ 原来有个旧分支，优先级到了 37 就提前挑大核，后面的红魔选核策略常常没机会执行。现在默认让红魔策略按任务类型分配空闲核心。可用 `Start-USB.cmd --legacy-scheduler` 单独恢复旧分支，其他改动不变。修正七核模式下第八个槽位未初始化的问题。
+ 
+@@ -59,6 +73,8 @@
+ 
+ 参考了 GIT-LINCC/nx789j-hakios-ios26 的 f8cc6634 版本里 patches/xnu-12377 下的选核和显示代码。iola1999/hackios-xnu-userland 的 k90-port 分支把预览、工作线程和设备管理分开。本机已经能拍照，未套用其他手机的硬件参数。
+ 
++源码包里的 work/floor-tests/rm_thermal.inc 取自 GIT-LINCC/nx789j-hakios-ios26 的 v78 标签下 patches/xnu-12377/added/bsd/dev/hakios_dada_cpu.c，改了对照函数名和旧版回退参数，仅用于电脑对比无风扇温控。
++
+ 这份包只在电脑上编译、校验和回放旧日志。没有新版实机帧率、温度或续航数据。源码包提供移植代码、主机测试和本机重建脚本，仍依赖原有 Windows 工程、23G90 系统盘、编译虚拟机和预编译对象，不能在空电脑上直接重编。
+ 
+ 编译时把内核源码里的随机临时目录名统一记作 /xnu，保留原来的文件名和行号。重建脚本统一使用 UTF-8，结束后返回原目录。
+--- a/test_surfaces.cpp
++++ b/test_surfaces.cpp
+@@ -80,19 +80,24 @@
+ static bool dada_gpu_iocoher_ready(){return true;}
+ static bool redwood_bo_is_coherent_w54(uint32_t,bool){return false;}
+ static uint32_t completed;
+-static bool redwood_gpu_done(uint32_t f){return done || (completed && f==completed);}
+ static bool rings;
++static uint32_t retired[2];
++static bool redwood_gpu_done(uint32_t f){
++    if(done || !f)return true;
++    if(rings)return int32_t(retired[f&1]-f)>=0;
++    return completed && f==completed;
++}
+ static bool dada_gpu_rings(){return rings;}
+-static uint32_t redwood_dedup_fences(uint32_t *in,unsigned n,uint32_t *out){
+-    assert(!held && n==2); out[0]=in[0]; out[1]=in[1];return n;
+-}
+-static bool gpuWaitListLockFree(uint32_t *in,unsigned n,uint64_t us){
+-    assert(!held&&n==2&&in[0]==8&&in[1]==9&&us==1000);return true;
+-}
+ static unsigned waits;
+ static uint64_t remaining;
+ static bool gpuWaitLockFree(uint32_t f,uint64_t us){
+-    assert(!held&&us&&us<remaining);remaining=us;++waits;completed=f;once(onWait);return true;
++    assert(!held);
++    if (!us) return redwood_gpu_done(f);
++    assert(us<remaining);
++    remaining=us;++waits;completed=f;
++    if(rings)retired[f&1]=f;
++    once(onWait);
++    return true;
+ }
+ #define GPU_PATIENCE_MS 5000
+ #define NSEC_PER_USEC 1000
+@@ -215,17 +220,34 @@
+     testIdle();
+     testUnmapOrder();
+     MiniIOSurface screen;
+-    assert(MiniIOSurfaceDrawn(&screen,0));
++    uint32_t shown=99;
++    auto ready=[&](uint64_t ms){return MiniIOSurfaceDrawn(&screen,ms,shown);};
++    assert(ready(0) && shown==0);
+     screen.drawn=6;done=false;remaining=1001;
+-    assert(!MiniIOSurfaceDrawn(&screen,0)&&!waits);
++    assert(!ready(0)&&!waits && shown==0);
+     onWait=[&](){screen.drawn=7;};
+-    assert(MiniIOSurfaceDrawn(&screen,1)&&waits==2&&completed==7);
+-    assert(MiniIOSurfaceDrawn(&screen,0)&&waits==2);
++    assert(ready(1)&&waits==2&&completed==7&&shown==7);
++    assert(ready(0)&&waits==2);
+     screen.drawn=0;gpuPublishing=true;remaining=1001;
+     onPublish=[&](){screen.drawn=8;gpuPublishing=false;};
+-    assert(MiniIOSurfaceDrawn(&screen,1)&&waits==3&&completed==8&&!held);
+-    rings=true;screen.drawnOn[0]=8;screen.drawnOn[1]=9;
+-    assert(MiniIOSurfaceDrawn(&screen,1));rings=false;done=true;completed=0;
++    assert(ready(1)&&waits==3&&completed==8&&!held&&shown==8);
++    rings=true;screen.drawnOn[0]=8;screen.drawn=screen.drawnOn[1]=9;
++    remaining=1001;
++    onWait=[&](){screen.drawn=screen.drawnOn[0]=10;};
++    assert(ready(1));
++    assert(retired[0]==10 && retired[1]==9 && waits==6 && !held && shown==10);
++    assert(ready(0)&&waits==6);
++    remaining=1001;
++    screen.drawn=screen.drawnOn[1]=11;
++    onWait=[&](){screen.drawn=screen.drawnOn[1]=13;nowTicks+=1000;};
++    assert(!ready(1)&&waits==7&&shown==10&&!held);
++    assert(!ready(0)&&shown==10);
++    remaining=1001;
++    assert(ready(1)&&shown==13&&waits==8);
++    const uint32_t wrap[]={0xfffffffdU,0xffffffffU,0,1,1,3,0xffffffffU};
++    assert(redwood_newest_ring_fence(wrap,7)==3);
++    puts("OK: concurrent submission, bounded dual-ring wait, completed generation, ticket wrap");
++    rings=false;done=true;completed=0;
+     gpu_zpool_batch batch={};
+     IOLockLock(gGPULock);
+     for(unsigned i=0;i<GPU_ZPOOL_BATCH_MAX+1;i++){
+--- a/emit_surfaces.py
++++ b/emit_surfaces.py
+@@ -12,7 +12,9 @@
+     defs='\n'.join(line for line in s.splitlines() if line.startswith(('#define GPU_BUFFERS ', '#define GPU_SURFACE_MAX ', '#define kRedwoodDescribe ')))
+     (out/'types.inc').write_text(defs+'\n'+types,encoding='utf8')
+     (out/'finished.inc').write_text(section(s,'#define GPU_ZPOOL_BATCH_MAX','static IOLock * gZeroPoolLock;'))
+-    (out/'wait.inc').write_text(section(s,'static bool gpuPublishing;', '/*\n * Boot-arg touch_lat=1:'))
++    wait=section(s,'static inline uint32_t\nredwood_dedup_fences(', '/*\n * With two rings: every one of')
++    wait+=section(s,'static bool gpuPublishing;', '/*\n * Boot-arg touch_lat=1:')
++    (out/'wait.inc').write_text(wait,encoding='utf8',newline='\n')
+     (out/'trim.inc').write_text(section(s,'void\nRedwoodGPUUserClient::dropKeptDeferred(', '/* With the lock held, the GPU done')+
+         section(s,'void\nRedwoodGPUUserClient::trimIdle(', 'extern "C" void dada_gpu_trim_idle'))
+     functions=section(s,'void\nRedwoodGPUUserClient::freeBuffer(','IOReturn\nRedwoodGPUUserClient::clientClose(')
+--- a/emit_sync.py
++++ b/emit_sync.py
+@@ -15,7 +15,7 @@
+     (out/'callback.inc').write_text(code,encoding='utf8',newline='\n')
+     ref=section(fb,'\tcase kFBMethodSupportedFrameInfo:','\n\tcase ')
+     (out/'info.inc').write_text(ref,encoding='utf8',newline='\n')
+-    code=section(gpu,'\tdada_gpu_next_ring(fYields ? 1 : 0);\n\trequest->fence = redwood_gpu_submit(', '\tif (fProbe && request->fence != 0) {')
++    code=section(gpu,'\t__atomic_store_n(&gpuPublishing, true, __ATOMIC_SEQ_CST);\n\tdada_gpu_next_ring(fYields ? 1 : 0);', '\tif (fProbe && request->fence != 0) {')
+     code+=section(gpu,'\tfor (uint32_t i = 0; request->fence != 0 && i < request->nr_bos; i++) {','\tstruct gpu_zpool_batch zbatch;')
+     (out/'retry.inc').write_text(code,encoding='utf8',newline='\n')
+     shutil.copyfile(work/'test_sync.cpp',out/'test_sync.cpp')
+--- a/test_sync.cpp
++++ b/test_sync.cpp
+@@ -63,7 +63,7 @@
+     default:return -1;
+     }
+ }
+-static bool gGPUReported, recover;
++static bool gGPUReported, recover, gpuPublishing;
+ static unsigned attempts, reports;
+ static uint32_t first, retry, fLastFence;
+ struct Surface {uint32_t drawn,drawnOn[2];};
+@@ -72,7 +72,7 @@
+ static gpu_buffer b0={0,&surface};
+ static gpu_buffer *buffer(int h){return h==1?&b0:nullptr;}
+ static void dada_gpu_next_ring(int){}
+-static uint32_t redwood_gpu_submit(int,int,int){return attempts++?retry:first;}
++static uint32_t redwood_gpu_submit(int,int,int){assert(gpuPublishing);return attempts++?retry:first;}
+ static void redwood_gpu_report(const char *){++reports;}
+ static bool redwood_gpu_recover(){return recover;}
+ static bool rings;
+@@ -83,6 +83,7 @@
+     bool fYields=false;
+     int addresses=0,words=0,count=0;
+ #include "retry.inc"
++    assert(!gpuPublishing);
+ }
+ int main(){
+     for(unsigned mode=0;mode<32;++mode){
+--- a/emit_floor.py
++++ b/emit_floor.py
+@@ -7,7 +7,7 @@
+     a=s.rfind('\n',0,a)+1
+     return s[a:s.index('\n}',a)+2]+'\n'
+ 
+-def emit(src):
++def emit(src,reference=None):
+     out=work/'floor-tests'
+     out.mkdir(exist_ok=True)
+     s=(src/'hakios_dada_gpu.c').read_text(encoding='utf8')
+@@ -17,7 +17,35 @@
+     names=['dada_gpu_classify_submit_ticks','dada_gpu_r1_preempt_net_ticks','dada_gpu_r1_preempt_floor_tier',
+         'dada_gpu_compute_burst_floor_tier','time_taken','dada_gpu_active_floor_index_hot','hakios_dada_gpu_scroll_floor']
+     (out/'account.inc').write_text('\n'.join(function(s,k) for k in names),encoding='utf8',newline='\n')
++    assert 'gpu_relimit = hakios_dada_gpu_set_thermal_cap(eff_gpu_cap);' in c
++    assert 'want != gpu || gpu_relimit' in c
++    assert c.index('if (frame_pacing && gpu_sustained') < c.index('bool gpu_relimit =') < c.index('uint32_t eff_blvl_gpu =')
++    pace=section(c,'#define DADA_GP_W73_SPARE_STEP_US','/* ---- End V103q Wave-73')
++    pace+=function(c,'dada_touch_boost_stage_v28')
++    for name in ('DADA_BOOT_THERM_WINDOW_S_W25','DADA_BOOT_PERF_BASE_KHZ_W25','DADA_BOOT_PRIME_BASE_KHZ_W25',
++                 'DADA_THERM_W66_MAX_TIER','DADA_THERM_W66_CONFIRM','DADA_STEADY_SOFT_L2_DC_W46','DADA_STEADY_SOFT_L3_DC_W46'):
++        pace+=next(line for line in c.splitlines() if line.startswith('#define '+name+' '))+'\n'
++    for name in ('dada_batt_therm_caps','dada_therm_smooth_state_w66'):
++        pace+=section(c,'struct '+name+' {','\n};')+'\n};\n'
++    for name in ('dada_boot_hot','dada_batt_therm_tier_w66','dada_batt_therm_caps_w66','dada_therm_cap_slew_w66'):
++        pace+=function(c,name)
++    if reference:
++        rm=reference.read_text(encoding='utf8')
++        cmp=''.join(function(rm,k) for k in ('dada_boot_hot','dada_batt_therm_tier_w73','dada_batt_therm_caps_w73'))
++        cmp=cmp.replace('dada_boot_hot(', 'rm_boot_hot(')
++        # RedMagic calls the old profiles for gaming/legacy. Compare its passive branch only.
++        cmp=cmp.replace('dada_batt_therm_tier_w66(st, enabled, profile,','dada_batt_therm_tier_w66(st, enabled, false, profile,')
++        cmp=cmp.replace('dada_batt_therm_caps_w66(tier, profile,','dada_batt_therm_caps_w66(tier, false, profile,')
++        (out/'rm_thermal.inc').write_text(cmp,encoding='utf8',newline='\n')
++    (out/'pace.inc').write_text(pace,encoding='utf8',newline='\n')
++    frame=section(c,'bool use_w73 = nx789j','bool use_w66_caps')
++    frame+=section(c,'uint32_t gp_cap_cpu =','burst_floor_khz = dada_cpu_burst_floor_khz_w73(')
++    frame+=section(c,'if (frame_pacing && gpu_sustained','uint32_t eff_blvl_gpu =')
++    (out/'frame.inc').write_text(frame,encoding='utf8',newline='\n')
++    funcs=['gpu_auto_cap_idx','hakios_dada_gpu_set_thermal_cap','dada_gpu_clamp_speed_index',
++           'dada_gpu_smooth_target_speed','gpu_apply_effective_speed_ex']
++    (out/'vote.inc').write_text('\n'.join(function(s,k) for k in funcs),encoding='utf8',newline='\n')
+     gov=section(c,'/* Only the governor may raise a single-queue clock request. */','if (short_sample && (touch_woken || gpu_burst_woken))')
+     (out/'gov.inc').write_text(gov,encoding='utf8',newline='\n')
+     shutil.copyfile(work/'test_floor.c',out/'test_floor.c')
+-if __name__=='__main__':emit(Path(sys.argv[1]))
++if __name__=='__main__':emit(Path(sys.argv[1]),Path(sys.argv[2]) if len(sys.argv)>2 else None)
+--- a/test_floor.c
++++ b/test_floor.c
+@@ -20,6 +20,59 @@
+ static int temp;
+ static int hakios_dada_cpu_soc_temp_dc(void){return temp;}
+ #include "account.inc"
++static uint32_t gpu_therm_cap_idx,gpu_min_idx,gpu_max_idx,gpu_lock_idx,gpu_cur_speed,gpu_cur_bus;
++static uint32_t floor_now,cap_on_lock,votes,gpu_hfi_inflight;
++static uint64_t gpu_smooth_steps;
++static bool core_powered=true,gmu_runs=true,hfi_quiet,held;
++static int gpu_speed_grp;
++static int *gpu_speed_lock=&gpu_speed_grp;
++#define lck_grp_alloc_init(...) 1
++#define lck_mtx_alloc_init(...) (&gpu_speed_grp)
++#define HFI_MSG_GX_BW_PERF_VOTE 1
++static void lck_mtx_lock(int *p){
++    assert(!held && p==gpu_speed_lock);held=true;
++    if(cap_on_lock)gpu_therm_cap_idx=cap_on_lock;
++}
++static void lck_mtx_unlock(int *p){assert(held&&p==gpu_speed_lock);held=false;}
++static uint32_t gpu_current_active_floor(void){return floor_now;}
++static uint32_t gpu_bus_index(uint32_t i){return i+1;}
++static bool hfi_send(const char *s,int type,uint32_t *vote,int n){
++    assert(s && type==1 && n==4 && held && gpu_hfi_inflight==1 && hfi_quiet);
++    assert(vote[2]>=1 && vote[2]<GPU_SPEEDS && vote[3]==gpu_bus_index(vote[2]));
++    ++votes;return true;
++}
++#include "vote.inc"
++static void test_cap(void){
++    unsigned cases=0;
++    for(unsigned t=0;t<GPU_SPEEDS;++t)
++    for(unsigned limit=0;limit<GPU_SPEEDS;++limit)
++    for(unsigned now=1;now<GPU_SPEEDS;++now)
++    for(unsigned req=1;req<GPU_SPEEDS;++req)
++    for(unsigned floor=0;floor<GPU_SPEEDS;++floor){
++        gpu_cur_speed=now;gpu_cur_bus=now+1;gpu_max_idx=limit;
++        preempt_on=floor!=0;floor_now=floor;
++        unsigned cap=MIN(t?t:13,MIN(limit?limit:13,12));
++        bool changed=t!=gpu_therm_cap_idx;
++        assert(hakios_dada_gpu_set_thermal_cap(t)==(changed||now>cap));
++        assert(gpu_auto_cap_idx()==cap);
++        assert(gpu_apply_effective_speed_ex(req,false));
++        unsigned want=MIN(MAX(req,floor),cap);
++        if(now<=cap && now>want+2)want=now-2;
++        assert(gpu_cur_speed==want && gpu_cur_bus==want+1 && !held && !gpu_hfi_inflight);
++        ++cases;
++    }
++    gpu_max_idx=0;gpu_min_idx=12;gpu_lock_idx=13;gpu_cur_speed=13;
++    cap_on_lock=4;
++    assert(gpu_apply_effective_speed_ex(12,false) && gpu_cur_speed==4);
++    cap_on_lock=gpu_min_idx=gpu_lock_idx=0;
++    unsigned before=votes;gpu_slumbering=true;
++    assert(!gpu_apply_effective_speed_ex(10,true) && votes==before);
++    gpu_slumbering=false;gpu_idle_bw=true;
++    assert(!gpu_apply_effective_speed_ex(10,false) && votes==before && !held);
++    gpu_idle_bw=preempt_on=false;
++    hakios_dada_gpu_set_thermal_cap(0);
++    printf("PASS %u GPU votes, limit changed under lock, dark and idle paths\n",cases);
++}
+ static unsigned apply(unsigned flags,unsigned eff_gpu_cap,uint64_t touch_since_ns){
+     unsigned want=2,eff_mode=(flags&1)?2:1,g_cpu_profile=(flags&2)?0:1;
+     bool panel_dark=flags&4,cam_live=flags&8;
+@@ -28,7 +81,114 @@
+ #include "gov.inc"
+     return want;
+ }
++#define NSEC_PER_MSEC 1000000ull
++#define NSEC_PER_USEC 1000ull
++#include "pace.inc"
++#ifdef CHECK_RM_THERMAL
++#include "rm_thermal.inc"
++static void test_thermal(void){
++    unsigned count=0;
++    for(unsigned prior=0;prior<=6;prior++){
++        for(unsigned u=44;u<=45;u++)for(int t=-2001;t<=1001;t++){
++            struct dada_therm_smooth_state_w66 x={0},y={0};
++            unsigned a=prior,b=prior;
++            for(int i=0;i<2;i++){
++                a=dada_batt_therm_tier_w66(&x,true,true,1,0,t,u,a);
++                b=dada_batt_therm_tier_w73(&y,true,true,1,0,t,u,b);
++                assert(a==b && x.pending_tier==y.pending_tier && x.up_streak==y.up_streak);
++                if(t>=455 && t<=1000)assert(a==6);
++                struct dada_batt_therm_caps m,n;
++                dada_batt_therm_caps_w66(a,true,1,0,false,&m);
++                dada_batt_therm_caps_w73(b,true,1,0,false,&n);
++                assert(m.perf_max_khz==n.perf_max_khz && m.prime_max_khz==n.prime_max_khz);
++                assert(m.gpu_max_idx==n.gpu_max_idx && m.touch_cap==n.touch_cap);
++                count++;
++            }
++        }
++    }
++    for(int t=-2001;t<=1501;t++)for(int prev=0;prev<=1;prev++)for(unsigned u=44;u<=45;u++)
++        assert(dada_boot_hot(prev,u,t)==rm_boot_hot(prev,u,t));
++    assert(dada_boot_hot(false,44,860) && dada_boot_hot(true,44,820));
++    assert(!dada_boot_hot(true,44,819) && !dada_boot_hot(true,45,860));
++    unsigned state=0;
++    bool stepped=false;
++    assert(dada_therm_cap_slew_w66(&state,true,5,true,2,13,&stepped)==5);
++    for(unsigned i=6;i<=13;i++)assert(dada_therm_cap_slew_w66(&state,false,0,false,2,13,&stepped)==i);
++    assert(state==0);
++    printf("PASS %u passive thermal transitions vs v78, startup and cooldown\n",count);
++}
++#endif
++static uint64_t frames,wait_ticks,slow_count;
++static uint64_t presented(uint64_t *wait,uint64_t *slow){
++    *wait=wait_ticks;*slow=slow_count;return frames;
++}
++static struct dada_game_pace_state_w73 gp_w73_st;
++static uint64_t gp_frame_start,gp_frames_start,gp_wait_start,gp_slow_start,g_stat_gp_releases_w73;
++static uint32_t g_stat_gp_cap_idx_w73,g_stat_gp_cap_mhz_w73,g_stat_gp_band_w73;
++static unsigned paced_tick(unsigned flags,unsigned eff_gpu_cap,unsigned busy,unsigned *cpu_cap){
++    const uint32_t gpu_low=2,gpu_speeds=(flags&32)?11:GPU_SPEEDS;
++    uint32_t gpu_mhz[GPU_SPEEDS]={[10]=832,[11]=(flags&64)?899:900};
++    unsigned g_cpu_profile=(flags&8)?2:1,eff_mode=(flags&16)?2:1;
++    bool nx789j=!(flags&128),g_game_pace_w73=!(flags&256),g_gpu_therm_v78=!(flags&512);
++    bool cam_live=flags&1,panel_dark=flags&2,gpu_sustained=!(flags&4);
++    bool gburst_active=flags&1024,short_sample=flags&2048;
++    uint64_t (*hakios_fb_presented)(uint64_t *,uint64_t *)=(flags&4096)?NULL:presented;
++    uint64_t now=clock_ns;
++    unsigned gpu_busy=busy,gpu_ema=450;
++    unsigned before=gpu_therm_cap_idx;
++#include "frame.inc"
++    *cpu_cap=gp_cap_cpu;
++    assert(gpu_therm_cap_idx==eff_gpu_cap && gpu_auto_cap_idx()==eff_gpu_cap);
++    assert(gpu_relimit==(before!=eff_gpu_cap || gpu_cur_speed>eff_gpu_cap));
++    assert(g_stat_gp_cap_idx_w73==gp_w73_st.cap_idx && g_stat_gp_band_w73==gp_w73_st.fps_band);
++    assert(gpu_apply_effective_speed_ex(13,false) && gpu_cur_speed==eff_gpu_cap);
++    return eff_gpu_cap;
++}
++static void test_pacing(void){
++    unsigned cpu;
++    preempt_on=true;floor_now=gpu_boot_cap_idx=13;
++    gpu_min_idx=gpu_max_idx=gpu_lock_idx=gpu_therm_cap_idx=0;
++    gpu_idle_bw=gpu_slumbering=dark=false;
++    clock_ns=1;
++    for(unsigned flags=0;flags<8192;flags++){
++        gp_w73_st=(struct dada_game_pace_state_w73){0};
++        gp_frame_start=0;
++        assert(paced_tick(0,13,300,&cpu)==13 && cpu==0);
++        clock_ns+=500*NSEC_PER_MSEC;frames+=60;wait_ticks+=60*NSEC_PER_MSEC;
++        assert(paced_tick(0,13,300,&cpu)==11 && g_stat_gp_cap_mhz_w73==900);
++        clock_ns+=20*NSEC_PER_MSEC;
++        unsigned limit=paced_tick(flags,13,300,&cpu);
++        bool eligible=!(flags&~(1024u|2048u));
++        assert(cpu==(eligible?11u:0u));
++        bool active=eligible && !(flags&1024);
++        assert(limit==(active?11u:13u));
++        assert((gp_frame_start!=0)==active && (g_stat_gp_band_w73!=0)==active);
++        assert(paced_tick(0,7,300,&cpu)==7);
++        assert(paced_tick(2048,13,880,&cpu)==13);
++    }
++    for(unsigned i=0;i<4;i++){
++        const unsigned fps[]={30,60,90,120},cap[]={9,10,11,11};
++        gp_frame_start=0;
++        assert(paced_tick(0,13,300,&cpu)==13);
++        clock_ns+=500*NSEC_PER_MSEC;frames+=fps[i]/2;
++        assert(paced_tick(0,13,300,&cpu)==cap[i] && g_stat_gp_band_w73==fps[i]);
++        clock_ns+=500*NSEC_PER_MSEC;frames+=60;slow_count++;
++        assert(paced_tick(0,13,300,&cpu)==13 && !gp_w73_st.cap_idx);
++    }
++    for(unsigned ms=0;ms<=1500;ms++){
++        uint64_t ns=ms*NSEC_PER_MSEC;
++        assert(dada_touch_boost_stage_v28(1,1,ns,1000)==(ms<240?1:ms<700?2:0));
++        assert(dada_touch_boost_stage_v28(1,2,ns,1000)==(ms<350?1:ms<1000?2:0));
++        assert(dada_touch_boost_stage_v28(2,1,ns,1000)==(ms<180?1:ms<450?2:0));
++    }
++    printf("PASS 8192 pacing transitions, 30/60/90/120 fps, 4503 touch stages, CPU and GPU ceilings\n");
++}
+ int main(void){
++    test_cap();
++    test_pacing();
++#ifdef CHECK_RM_THERMAL
++    test_thermal();
++#endif
+     unsigned tested=0;
+     const unsigned durations[]={0,28799,28800,57599,57600,287999,288000,9600000,9600001};
+     clock_ns=5000000000ull;
+--- a/gpu106.py
++++ b/gpu106.py
+@@ -1,6 +1,6 @@
+ """Prepare only the two graphics libraries from the NX789J v78 release."""
+ from pathlib import Path
+-import hashlib, plistlib, struct, subprocess, zipfile
++import hashlib, plistlib, struct, subprocess, tempfile, zipfile
+ 
+ BASE = Path('F:/dada106')
+ RELEASE = BASE / 'v78-boot-images.zip'
+@@ -67,6 +67,32 @@
+     check(verified and text and exports and deps,'missing executable data')
+     return deps,exports,text
+ 
++def install_import_policy(out):
++    # Extend the first executable section into its existing alignment space.
++    # No sections, data pointers, unwind records or entry points move.
++    llvm = Path('C:/Program Files/LLVM/bin')
++    with tempfile.TemporaryDirectory(dir=BASE) as td:
++        obj = Path(td)/'gpu42.o'
++        raw = obj.with_suffix('.bin')
++        subprocess.run([llvm/'clang.exe','-target','aarch64-none-elf','-c',
++                        Path(__file__).with_name('gpu42_import.S'),'-o',obj],check=True)
++        subprocess.run([llvm/'llvm-objcopy.exe','-O','binary','--only-section=.text',obj,raw],check=True)
++        code = raw.read_bytes()
++    def branch(pc, target):
++        delta = target-pc
++        check(-2**27 <= delta < 2**27 and delta%4==0,'GPU42 branch')
++        return struct.pack('<I',0x14000000 | ((delta//4)&0x3ffffff))
++    check(code.endswith(bytes.fromhex('1f2003d5')) and 4<len(code)<=0x600,'GPU42 import code')
++    old = 0xc6bc
++    start = old-len(code)
++    text = next(p+72 for k,p,_ in commands(out) if k==25 and out[p+8:p+14]==b'__TEXT')
++    check(out[text:text+7]==b'__text\0' and
++          struct.unpack_from('<QQII',out,text+32)==(old,0x490cec,old,2) and
++          not any(out[start:old]),'GPU42 section geometry')
++    struct.pack_into('<QQI',out,text+32,start,0x490cec+len(code),start)
++    out[start:old] = code[:-4]+branch(old-4,0x1e1e14)
++    out[0x1e1dfc:0x1e1e00] = branch(0x1e1dfc,start)
++
+ def patch_turnip(data):
+     # Only GPU42 from this release. The pointer and two uint32_t capacities
+     # occupy [x26+64, x26+80). x27 points at the first field across the call.
+@@ -84,15 +110,13 @@
+         word=struct.unpack_from('<I',data,pc)[0]
+         if word>>26==0x25: word-=1  # BL moved forward one instruction
+         struct.pack_into('<I',out,pc+4,word)
+-    # vk_pipeline_cache_load: retain the key and payload as raw entries.
+-    # Passing NULL ops is Mesa's existing lazy import. First lookup converts
+-    # the entry with the requested ops, then replaces it under the cache lock.
+-    # Keep header/overrun checks, insertion, serialization and lookup intact.
++    # Eagerly load ordinary small graphics shaders like v78. Preserve Mesa's
++    # raw-data path for other entries, including any private memory request.
+     check(data[0x1e1df0:0x1e1e28]==bytes.fromhex(
+         'e8f80737 e30300aa 050080d2 d800f837 680a40f9 083940f9 080d4bf9'
+         ' 480000b4 055978f8 e00313aa e10319aa e20317aa e4031aaa 86feff97'),
+         'GPU42 pipeline cache import')
+-    out[0x1e1dfc:0x1e1e00]=bytes.fromhex('06000014')  # b 0x1e1e14, x5 = NULL
++    install_import_policy(out)
+     # The skipped eager-dispatch instructions now hold a leaf tail call to
+     # GPU42's rate-limited Darwin log. Only run at pvtmem growth, never on
+     # cache hits. Darwin variadic args are on the stack: name, byte count.
+@@ -131,6 +155,8 @@
+         deps,exports,text=inspect(data)
+         if name==TU:
+             data=patch_turnip(data)
++            start=next(struct.unpack_from('<Q',data,p+104)[0] for k,p,_ in commands(data) if k==25 and data[p+8:p+14]==b'__TEXT')
++            text=(start,data[start:text[0]+len(text[1])])
+         else:
+             check(b'nx789j-g66-w74' in data and b'METAL2VULKAN_APP_PRESENT_WAIT_SCHED' in data,'missing app wait')
+         check(data.count(MAC_IOKIT)==1 and MAC_IOKIT in deps,'IOKit dependency')
+@@ -149,5 +175,5 @@
+             resources['files'][TU]=hashlib.sha1(signed).digest()
+             resources['files2'][TU]['hash2']=hashlib.sha256(signed).digest()
+             paths[RES].write_bytes(plistlib.dumps(resources))
+-        print('V106c',name,digest(signed),len(exports),'exports')
++        print('V107',name,digest(signed),len(exports),'exports')
+     return paths
+--- a/build_window.py
++++ b/build_window.py
+@@ -1,8 +1,8 @@
+ """Make the optional USB loader. Never modify the installed loader or disk."""
+ from pathlib import Path
+-import gzip, re, struct, subprocess, tempfile, zlib
++import gzip, struct, tempfile, zlib
+ from gpu106 import check, digest, BASE
+-from build_cam_dylib_v103 import KEY, KH, HOST
++from build_vm import build
+ def usb_payload(efi):
+     body=struct.pack('<16sII',b'loader.efi',len(efi),0)+efi+bytes(-len(efi)%16)
+     body+=struct.pack('<16sII16s',b'usb',2,0,b'1\0')+bytes(24)
+@@ -44,28 +44,20 @@
+         }
+         if (lo > ~0ULL-(BASE_ALIGN-1)) continue;
+ '''+s[hi:]
+-opt=['-i',str(KEY),'-o',f'UserKnownHostsFile={KH}','-o','StrictHostKeyChecking=yes']
+-ssh=['ssh',*opt,HOST]
+-remote=subprocess.check_output([*ssh,'mktemp -d /dev/shm/dadawin.XXXXXXXX'],text=True).strip()
+-check(re.fullmatch(r'/dev/shm/dadawin\.[a-zA-Z0-9]+',remote),'build path')
+ flags='-DDADA_RAM_RUN=0 -Werror --target=aarch64-unknown-windows -ffreestanding -fno-builtin -fno-stack-protector -fshort-wchar -mgeneral-regs-only -O1 -Wall -Wextra -Wno-unused-parameter -DPAYLOAD_BASE=0xA8000000ULL -DPAYLOAD_MAX_SIZE=0x10000000ULL'
+ with tempfile.TemporaryDirectory(dir=BASE) as td:
+     d=Path(td)
+     (d/'extra.c').write_text(s,encoding='utf8',newline='\n')
+-    subprocess.run(['scp',*opt,src/'efi.h',src/'identity.h',src/'dada92.c',work/'test_window.c',
+-                    work/'dada_window.h',d/'extra.c',f'{HOST}:{remote}/'],check=True)
+-    subprocess.run([*ssh,f'''set -e; cd {remote}; export TMPDIR=$PWD
++    products=build([src/'efi.h',src/'identity.h',src/'dada92.c',work/'test_window.c',
++                    work/'dada_window.h',d/'extra.c'],f"""
+         for f in dada92 extra; do
+             clang-21 {flags} -c $f.c -o $f.obj
+             lld-link-21 /subsystem:efi_application /entry:efi_main /nodefaultlib /base:0xA1000000 /timestamp:0 /out:$f.efi $f.obj
+         done
+-        cc -O1 -fsanitize=address,undefined -no-pie test_window.c -o /tmp/{Path(remote).name}
+-        /tmp/{Path(remote).name}
+-        rm -f /tmp/{Path(remote).name}'''],check=True)
+-    for name in ['dada92.efi','extra.efi']:
+-        subprocess.run(['scp',*opt,f'{HOST}:{remote}/{name}',d/name],check=True)
+-    check((d/'dada92.efi').read_bytes()==old,'baseline did not reproduce')
+-    efi=(d/'extra.efi').read_bytes()
++        cc -O1 -fsanitize=address,undefined -no-pie test_window.c -o test_window
++        ./test_window""", ['dada92.efi','extra.efi'])
++    check(products['dada92.efi']==old,'baseline did not reproduce')
++    efi=products['extra.efi']
+     check(b'dada106: extended window' in efi,'missing fallback')
+     body=bytearray(fw[:offset])+usb_payload(efi)
+     struct.pack_into('<Q',body,16,len(body))
+--- a/test_gpu106.py
++++ b/test_gpu106.py
+@@ -1,5 +1,5 @@
+ """Offline execution of selected GPU42 arm64e code from the packaged image."""
+-import hashlib, plistlib, struct, sys, tempfile
++import hashlib, plistlib, struct, sys, tempfile, zipfile
+ from pathlib import Path
+ import pack_v103 as pack
+ import gpu106 as g
+@@ -7,22 +7,123 @@
+ import unicorn as uc
+ from unicorn.arm64_const import UC_ARM64_REG_X0 as X, UC_ARM64_REG_PC as PC, UC_ARM64_REG_SP as SP
+ 
++def corpus():
++    records = []
++    for path in sorted(Path('F:/15-ios-2/shader-cache').rglob('*.pack')):
++        pack = path.read_bytes()
++        assert g.digest(pack) == path.stem
++        start = pack.index(b'm2vblob1')+24
++        size = struct.unpack_from('<Q',pack,start-16)[0]
++        data = pack[start:start+size]
++        pos = 36
++        for _ in range(struct.unpack_from('<I',data,32)[0]):
++            typ,key,n = struct.unpack_from('<iII',data,(pos+3)&~3)
++            pos = (((pos+3)&~3)+12+key+7)&~7
++            assert typ==0 and pos+n<=len(data)
++            assert key==(32 if struct.unpack_from('<I',data,pos+260)[0]==5 else 33)
++            records.append(data[pos:pos+n])
++            pos += n
++        assert pos==size
++    assert records, 'No local cache corpus'
++    return records
++
++def import_engine(code):
++    u = uc.Uc(uc.UC_ARCH_ARM64,uc.UC_MODE_ARM)
++    for page in [0xc000,0x1e1000]:
++        u.mem_map(page,4096)
++        u.mem_write(page,code[page:page+4096])
++    cache,device,physical,table,stack=0x600000,0x601000,0x602000,0x604000,0x605000
++    u.mem_map(cache,0x6000)
++    u.mem_map(0x6ffb000,0x8000)
++    for addr,value in [(cache+16,device),(device+112,physical),(physical+0x1618,table),(table,0xee4c98)]:
++        u.mem_write(addr,struct.pack('<Q',value))
++    u.reg_write(X+19,cache)
++    u.reg_write(SP,stack)
++    def apply(payload,kind,key,length):
++        data = 0x7003000-len(payload)
++        u.mem_write(data,payload)
++        u.mem_write(stack+8,struct.pack('<QQ',0x7003000-length,0x7003000))
++        for r,v in [(0,data),(23,key),(24,kind),(26,len(payload))]:
++            u.reg_write(X+r,v)
++        u.emu_start(0x1e1df4,0x1e1e24)
++        assert u.reg_read(PC)==0x1e1e24 and u.reg_read(X+3)==data and u.reg_read(X+4)==len(payload)
++        op = u.reg_read(X+5)
++        assert op in (0,0xee4c98)
++        return bool(op)
++    return apply,u.ctl_flush_tb
++
++def shader_decoder(code):
++    # Run the actual ir3 reader separately from the selector. Mock the
++    # allocator and memcpy. No decoding or uploading on a real GPU here.
++    u=uc.Uc(uc.UC_ARCH_ARM64,uc.UC_MODE_ARM)
++    u.ctl_set_cpu_model(uc.arm64_const.UC_CPU_ARM64_MAX)
++    for page in (0x10a000,0x10b000,0x230000,0x2bf000,0x2ca000,0x49d000):
++        u.mem_map(page,4096)
++        u.mem_write(page,code[page:page+4096])
++    base,dev,compiler,info,reader,shader,data,arena,stack=(
++        0x800000,0x801000,0x803000,0x804000,0x805000,0x806000,0x807000,0x810000,0x820000)
++    u.mem_map(base,0x21000)
++    u.mem_write(dev+0x1b38,struct.pack('<Q',compiler))
++    u.mem_write(compiler+0x188,struct.pack('<Q',info))
++    u.mem_write(info+0x2e8,b'\1') # A8xx loads constants via the shader preamble
++    def host(u,pc,size,opaque):
++        nonlocal next_free
++        if pc==0x2cac74:
++            length=u.reg_read(X+1)
++            assert next_free+length<=stack-4096
++            u.reg_write(X,next_free)
++            next_free+=(length+15)&~15
++        else:
++            dst,src,length=[u.reg_read(X+i) for i in range(3)]
++            assert shader<=dst and dst+length<=next_free and data<=src and src+length<=arena
++            u.mem_write(dst,bytes(u.mem_read(src,length)))
++    for func in (0x2cac74,0x49db78):
++        u.mem_write(func,bytes.fromhex('c0035fd6'))
++        u.hook_add(uc.UC_HOOK_CODE,host,begin=func,end=func)
++    next_free=arena
++    def decode(payload):
++        nonlocal next_free
++        next_free=arena
++        u.mem_write(shader,bytes(0x238))
++        u.mem_write(data,payload)
++        u.mem_write(reader,struct.pack('<QQQQ',data,data+len(payload),data,0))
++        u.reg_write(SP,stack)
++        for reg,v in ((19,dev),(20,shader),(21,reader)):
++            u.reg_write(X+reg,v)
++        u.emu_start(0x10a1a0,0x10a260,count=1024)
++        assert u.reg_read(PC)==0x10a260 and u.reg_read(SP)==stack
++        assert struct.unpack('<QQ',u.mem_read(reader+16,16))==(data+len(payload),0)
++        variant,safe=struct.unpack('<QQ',u.mem_read(shader+0x28,16))
++        assert variant==arena and safe==0
++        u.reg_write(X+19,shader)
++        u.reg_write(X+22,variant)
++        u.emu_start(0x10bb38,0x10bb9c,count=40)
++        assert u.reg_read(PC)==0x10bb9c
++        return u.reg_read(X+25)
++    return decode
++
+ def check_import(code):
+     # Run GPU42's reader and import loop up to the insertion call. Verify
+     # its arguments independently, without handing a foreign blob to a GPU.
+     cpu = uc.Uc(uc.UC_ARCH_ARM64,uc.UC_MODE_ARM)
+-    for addr in (0x1e1000,0x2be000,0x2bf000):
++    for addr in (0xc000,0x1e1000,0x2be000,0x2bf000):
+         cpu.mem_map(addr,4096)
+         cpu.mem_write(addr,code[addr:addr+4096])
+     cache, obj, stack, buf = 0x600000,0x602000,0x603000,0x700000
+     cpu.mem_map(cache,0x4000)
++    cpu.mem_map(0x610000,0x4000)
++    shader=0xee4c98
++    for addr,val in ((cache+16,0x610000),(0x610070,0x611000),(0x612618,0x613000),(0x613000,shader)):
++        cpu.mem_write(addr,struct.pack('<Q',val))
+     cpu.mem_map(buf,0x400000)
+     cpu.reg_write(SP,stack)
+     cpu.reg_write(X+19,cache)
+     def step(start,end):
+         cpu.emu_start(start,end,count=256)
+         assert cpu.reg_read(PC)==end,hex(cpu.reg_read(PC))
+-    def read(blob):
++    decisions=[0,0]
++    decode=shader_decoder(code)
++    def read(blob, historical=False):
+         cpu.mem_write(buf,blob)
+         cpu.mem_write(stack+8,struct.pack('<QQQQ',buf,buf+len(blob),buf+36,0))
+         pos=36
+@@ -34,7 +135,12 @@
+             data=(key+ks+7)&~7
+             pos=data+ds
+             step(0x1e1d9c,0x1e1e24)
+-            assert [cpu.reg_read(X+i) for i in range(6)]==[cache,buf+key,ks,buf+data,ds,0]
++            eager = historical and struct.unpack_from('<I',blob,data+260)[0] in (0,4)
++            assert [cpu.reg_read(X+i) for i in range(6)]==[cache,buf+key,ks,buf+data,ds,shader if eager else 0]
++            if historical:
++                decisions[int(eager)]+=1
++                if eager:
++                    assert decode(blob[data:pos])==0, 'GPU42 requested private memory on eager import'
+         assert len(blob)==pos
+         return count
+     for kind in (0,1,-1):
+@@ -49,7 +155,24 @@
+         off=body.index(b'm2vblob1')
+         size=struct.unpack_from('<Q',body,off+8)[0]
+         assert 36<=size<=0x400000
+-        counts.append(read(body[off+24:off+24+size]))
++        counts.append(read(body[off+24:off+24+size],True))
++    assert decisions==[46,3070],decisions
++    print('GPU42 historical import: deferred, eager',decisions,'eager private bytes: 0')
++    # Differential controls using a known vertex record. Inject a nonzero
++    # requirement at each position independently and let GPU42 measure it.
++    select,_=import_engine(code)
++    record=next(p for p in corpus() if struct.unpack_from('<I',p,260)[0]==0)
++    assert select(record,0,33,4<<20)
++    assert not select(record,0,33,(4<<20)+1)
++    assert not select(record,-1,33,4<<20)
++    assert not select(record[:-1],0,33,4<<20)
++    assert not select(record[:-1]+b'\1',0,33,4<<20)
++    for offset in (424,3360+struct.unpack_from('<I',record,268)[0]+156):
++        p=bytearray(record)
++        struct.pack_into('<I',p,offset,16384)
++        assert decode(bytes(p))==16384
++        assert not select(bytes(p),0,33,4<<20)
++    print('OK: main and binning private-memory controls, size boundary, extra variant, untyped, short')
+     # A NULL import actually selects raw ops. On first lookup Mesa dispatches
+     # through the requested shader ops. Do not emulate OS pointer signing.
+     raw,shader=0xeea9b0,0xee4c98
+@@ -143,8 +266,27 @@
+ 
+ def main():
+     payload=pack.unpack_xnup((pack.OUT_DIR/'v103-dual32-cell-7core.bin').read_bytes())
++    with zipfile.ZipFile(g.RELEASE) as archive:
++        vendor=archive.read('vendor_boot.img')
++    original=pack.unpack_xnup(vendor[4096:4096+struct.unpack_from('<I',vendor,24)[0]])
++    def display_options(parts):
++        return sorted(t for t in parts['cmdline'].rstrip(b'\0').split()
++                      if t.startswith((b'caenv=',b'm2v-dyn-fb=',b'tu-autotune=',b'dadagpu=',b'metal=')))
++    assert display_options(payload)==display_options(original)
++    assert b'dadagpu_preempt=1' in payload['cmdline'].split()
++    assert b'dadagpu_mhz=1100' in original['cmdline'].split()
++    assert payload['kernel']==(pack.OUT_DIR/'radio103-dual32-kernel').read_bytes()
++    assert hashlib.sha256(payload['kernel']).hexdigest()=='3e85219ce29663eb0298dab573b38af553382e901ec4eacc3e9e4035009c92db'
++    previous=g.BASE/'outputs/V106c'
++    if previous.is_dir():
++        for name in ['libdada-camera-media-v103.dylib',
++                     'libdada-camera-preload.dylib','dada92-usb.img','libdada-icon-flat.dylib']:
++            assert (previous/name).read_bytes()==(pack.OUT_DIR/name).read_bytes(),name
+     with tempfile.TemporaryDirectory(dir=g.BASE) as tmp:
+         path=Path(tmp)/'disk.apfs'
++        path.write_bytes(original['ramdisk'])
++        with pack.volume(path) as vol:
++            original_driver=pack.inode(vol,g.BUNDLE+g.TU).contents()
+         path.write_bytes(payload['ramdisk'])
+         with pack.volume(path) as vol:
+             read=lambda name: pack.inode(vol,g.BUNDLE+name).contents()
+@@ -157,6 +299,9 @@
+         assert len(exports)==n and g.IOKIT in deps and g.MAC_IOKIT not in deps
+     assert b'nx789j-g66-w74' in metal and b'METAL2VULKAN_APP_PRESENT_WAIT_SCHED' in metal
+     assert b'libvulkan_freedreno_gpu42.dylib' in tu
++    expected=g.patch_turnip(original_driver)
++    assert tu[0xc000:0x49d3a8]==expected[0xc000:0x49d3a8]
++    assert g.inspect(tu)[2][0]==0xc5f8
+     check_import(tu)
+     check_growth(tu)
+     for status in [0,-1,-2,-4,-13,0xfffffffe]:run(tu,status)
+diff --git a/gpu42_import.S b/gpu42_import.S
+new file mode 100644
+--- /dev/null
++++ b/gpu42_import.S
+@@ -0,0 +1,66 @@
++// GPU42 v78 only. Enter from vk_pipeline_cache_load after the reader's
++// overrun check, with x5 = NULL (Mesa's normal deferred import path).
++// x3 = data, w23 = key length, w24 = object type, x26 = data length.
++// No stack, calls, relocations or new object lifetime rules.
++.text
++    cbnz w24, deferred
++    cmp w23, #33
++    b.ne deferred
++    // Only small caches. The blob_reader at sp+8 holds data and end.
++    ldp x8, x9, [sp, #8]
++    sub x9, x9, x8
++    cmp x9, #0x400, lsl #12
++    b.hi deferred
++    cmp x26, #3361
++    b.lo deferred
++    cmp x26, #3, lsl #12
++    b.hi deferred
++    // ir3 main variant: stage, ISA byte count, private bytes.
++    ldr w8, [x3, #260]
++    ldr w9, [x3, #268]
++    ldr w10, [x3, #424]
++    cbnz w10, deferred
++    cbz w9, deferred
++    tst w9, #127
++    b.ne deferred
++    // 268-byte prefix + 0x674 variant + 0x5a0 constant state.
++    add x9, x9, #3360
++    cmp w8, #4
++    b.eq fragment
++    cbnz w8, deferred
++    // Vertex shaders have a second variant unless key bits 3..5 are set.
++    // Leave all unusual layouts to the ordinary lookup path.
++    ldrb w10, [x3, #180]
++    tst w10, #0x38
++    b.ne deferred
++    add x10, x9, #0x674
++    cmp x10, x26
++    b.hs deferred
++    add x11, x3, x9
++    ldr w12, [x11, #156]
++    cbnz w12, deferred
++    ldr w11, [x11]
++    cbz w11, deferred
++    tst w11, #127
++    b.ne deferred
++    add x9, x10, x11
++    add x10, x9, #1
++    b check_tail
++fragment:
++    // Fragment state takes 16 more bytes after has_safe_const.
++    add x10, x9, #17
++check_tail:
++    cmp x10, x26
++    b.ne deferred
++    ldrb w10, [x3, x9]
++    cbnz w10, deferred
++    // Reuse the device's own import ops, matching the v78 dispatch for
++    // type zero. Never treat raw data (-1) as a typed shader.
++    ldr x8, [x19, #0x10]
++    ldr x8, [x8, #0x70]
++    ldr x8, [x8, #0x1618]
++    cbz x8, deferred
++    ldr x5, [x8]
++deferred:
++    // The packer replaces this final instruction with b 0x1e1e14.
++    nop
+diff --git a/verify_gpu42_import.py b/verify_gpu42_import.py
+new file mode 100644
+--- /dev/null
++++ b/verify_gpu42_import.py
+@@ -0,0 +1,80 @@
++"""Exercise GPU42's actual import decision on the host without a phone."""
++from collections import Counter
++from pathlib import Path
++import argparse, struct, time, hashlib, random
++from test_gpu106 import corpus, import_engine, g
++
++def main(seconds):
++    original=(g.BASE/'new-libvulkan_freedreno.dylib').read_bytes()
++    candidate=g.patch_turnip(original)
++    print('Start', time.ctime(), 'unrelocated driver',hashlib.sha256(candidate).hexdigest(),flush=True)
++    run,flush=import_engine(candidate)
++    records=corpus()
++    rng=random.Random(107)
++    count=Counter()
++    start=time.monotonic()
++    report=start+300
++    while True:
++        rng.shuffle(records)
++        for record in records:
++            p=bytearray(record)
++            stage=struct.unpack_from('<I',p,260)[0]
++            binary=struct.unpack_from('<I',p,268)[0]
++            assert stage in (0,4,5) and not any(p[424:428])
++            # Reference lengths follow GPU42's serialized fields. Check the
++            # secondary program independently of the import instructions.
++            pos=268+1652+binary+1440
++            if stage==0:
++                assert p[180]&56==0 and not any(p[pos+156:pos+160])
++                assert pos+1652+struct.unpack_from('<I',p,pos)[0]+1==len(p)
++            else:
++                assert pos+1+16*(stage==4)==len(p)
++            length=rng.randrange(len(p)+96,4194305)
++            key,kind=(32 if stage==5 else 33),0
++            case=rng.randrange(12)
++            if case==0:
++                kind=rng.choice([-1,1,2])
++            elif case==1:
++                length=rng.randrange(4194305,1<<26)
++            elif case==2:
++                key=rng.choice([16,20,32,34,64])
++            elif case==3:
++                struct.pack_into('<I',p,424,rng.randrange(1,16385))
++            elif case==4 and stage==0:
++                struct.pack_into('<I',p,pos+156,rng.randrange(1,16385))
++            elif case==5:
++                p[-17 if stage==4 else -1]=1
++            elif case==6 and stage==0:
++                p[180]|=rng.choice([8,16,32])
++            elif case==7:
++                p.extend(bytes(rng.randrange(1,1025)))
++                length=max(length,len(p)+96)
++            elif case==8:
++                # A complete supported program may vary in length.
++                n=rng.randrange(1,81)*128
++                p[1920:1920+binary]=bytes(n)
++                struct.pack_into('<I',p,268,n)
++                length=max(length,len(p)+96)
++            elif case==9 and stage==0:
++                n=rng.randrange(1,36)*128
++                p[pos+1652:-1]=bytes(n)
++                struct.pack_into('<I',p,pos,n)
++                length=max(length,len(p)+96)
++            accepted=stage in (0,4) and len(p)<=12288 and (case>=8 or (stage==4 and case in (4,6)))
++            assert run(bytes(p),kind,key,length)==accepted,(case,stage,len(p),count)
++            count['eager' if accepted else 'deferred']+=1
++        # The Windows Unicorn build accumulates code translations across
++        # emu_start calls. Discard host translations between corpus blocks.
++        flush()
++        now=time.monotonic()
++        if now>=report or now-start>=seconds:
++            print(time.ctime(),int(now-start),'seconds',dict(count),flush=True)
++            report=now+300
++        if now-start>=seconds:
++            break
++    print('PASS',sum(count.values()),'cache decisions')
++
++if __name__=='__main__':
++    parser=argparse.ArgumentParser()
++    parser.add_argument('--seconds',type=int,default=0)
++    main(parser.parse_args().seconds)
+diff --git a/build_vm.py b/build_vm.py
+new file mode 100644
+--- /dev/null
++++ b/build_vm.py
+@@ -0,0 +1,55 @@
++"""Build and return just the named files in one build-VM session."""
++from io import BytesIO
++from pathlib import Path
++import shlex
++import subprocess
++import tarfile
++
++WORK = Path(__file__).resolve().parent
++KEY = Path.home() / '.ssh/LOCAL_BUILD_KEY'
++KH = Path(r'C:\Users\LOCAL_USER\Documents\Codex\2026-12-29\read-thread-01a2b75e-5ecc-73f1-80ce\work\v99\vm.known_hosts')
++HOST = 'BUILD_USER@BUILD_HOST'
++
++
++def build(inputs, command, outputs):
++    if isinstance(inputs, Path):
++        payload = inputs.read_bytes()
++    else:
++        payload = BytesIO()
++        with tarfile.open(fileobj=payload, mode='w:gz') as tf:
++            for path in inputs:
++                tf.add(path, path.name, recursive=False)
++        payload = payload.getvalue()
++    # /dev/shm is private to the SSH session on this VM. Keep build logs
++    # on stderr, reserving stdout for the result archive.
++    script = '''set -eu
++tmp=$(mktemp -d /dev/shm/dada-build.XXXXXXXX)
++trap 'rm -rf -- "$tmp"' EXIT
++cd "$tmp"
++export TMPDIR="$tmp"
++tar xzf -
++(
++''' + command + '\n) >&2\ntar cf - -- ' + shlex.join(outputs)
++    reply = subprocess.run(['ssh', '-T', '-i', str(KEY), '-o', f'UserKnownHostsFile={KH}',
++                            '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
++                            '-o', 'BatchMode=yes', HOST, script],
++                           input=payload, stdout=subprocess.PIPE, check=True)
++    with tarfile.open(fileobj=BytesIO(reply.stdout), mode='r:') as tf:
++        if tf.getnames() != list(outputs) or any(not m.isfile() or not m.size for m in tf):
++            raise ValueError('unexpected build output')
++        return {name: tf.extractfile(name).read() for name in outputs}
++
++
++if __name__ == '__main__':
++    name = 'v103/radio103-dual32-kernel'
++    kernel = build(WORK/'v103-inputs.tgz', '''
++ln -s ~/v103-build/kern/ios26-firehose.a .
++ln -s ~/v103-build/kern/ios26-pthread.a .
++LD64=/home/BUILD_USER/.cache/codex-dada-ios26-20261202/linker/bin/arm64-apple-darwin20.0.0-ld python3 link_v103.py
++''', [name])[name]
++    if kernel[:8] != bytes.fromhex('cffaedfe0c000001'):
++        raise ValueError('unexpected kernel architecture')
++    target = WORK / Path(name).name
++    tmp = target.with_suffix('.new')
++    tmp.write_bytes(kernel)
++    tmp.replace(target)
+diff --git a/test_ring.cpp b/test_ring.cpp
+new file mode 100644
+--- /dev/null
++++ b/test_ring.cpp
+@@ -0,0 +1,122 @@
++// Linux host. Use the generated submit and presentation paths, faking only
++// hardware completion, kernel locks and the timebase. No frame-rate inference.
++#include <atomic>
++#include <cassert>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <random>
++#include <thread>
++using namespace std::chrono;
++using namespace std::this_thread;
++using Clock = steady_clock;
++constexpr uint64_t NSEC_PER_USEC=1000, GPU_PATIENCE_MS=5000;
++#define MIN(a,b) ((a)<(b)?(a):(b))
++static std::mutex gpu;
++static auto *gGPULock=&gpu;
++static thread_local bool held;
++static void IOLockLock(std::mutex *lock){assert(!held); lock->lock(); held=true;}
++static void IOLockUnlock(std::mutex *lock){assert(held); held=false; lock->unlock();}
++static uint64_t mach_absolute_time(){return duration_cast<nanoseconds>(Clock::now().time_since_epoch()).count();}
++static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *ns){*ns=t;}
++static bool dada_gpu_rings(){return true;}
++static bool redwood_gpu_ready(){return true;}
++struct MiniIOSurface {uint32_t drawn=0,drawnOn[2]={};};
++static MiniIOSurface frame;
++static std::atomic<uint32_t> retired[2];
++static bool redwood_gpu_done(uint32_t f){return !f || int32_t(retired[f&1].load()-f)>=0;}
++static bool gpuWaitLockFree(uint32_t f, uint64_t us){
++    assert(!held);
++    auto end=Clock::now()+microseconds(us);
++    while(!redwood_gpu_done(f)){
++        if(Clock::now()>=end)return false;
++        sleep_for(100us);
++    }
++    return true;
++}
++#include "surface-tests/wait.inc"
++
++struct gpu_buffer {uint32_t fence=0; MiniIOSurface *surface=&frame;};
++static gpu_buffer buf[2];
++static unsigned ring;
++static gpu_buffer *buffer(int){assert(held);return &buf[ring];}
++static bool gGPUReported;
++static void redwood_gpu_report(const char*){std::abort();}
++static bool redwood_gpu_recover(){std::abort();}
++static void dada_gpu_next_ring(unsigned r){assert(held);ring=r;}
++static uint32_t ticket=0xfffffe00u;
++static uint32_t redwood_gpu_submit(int,int,int){
++    assert(held && __atomic_load_n(&gpuPublishing,__ATOMIC_ACQUIRE));
++    ++ticket;
++    if((ticket&1)!=ring)++ticket;
++    if(!ticket)ticket=2;
++    if((ticket & 63)<2)sleep_for(50us);
++    return ticket;
++}
++struct Snapshot {uint32_t published, pair[2];};
++static Snapshot history[4096];
++static uint64_t submissions[2];
++static void producer(bool fYields, Clock::time_point end){
++    std::mt19937 random(107+fYields);
++    uint32_t fLastFence=0;
++    while(Clock::now()<end){
++        struct Req {uint32_t fence,nr_bos;} req{0,1},*request=&req;
++        struct BO {int handle;} bos[]={{1}};
++        int addresses=0,words=0,count=0;
++        IOLockLock(gGPULock);
++#include "sync-tests/retry.inc"
++        assert(!gpuPublishing && ring==unsigned(fYields) && fLastFence==ticket);
++        assert(__atomic_load_n(&frame.drawn,__ATOMIC_ACQUIRE)==ticket && frame.drawnOn[ring]==ticket);
++        history[ticket%4096]={ticket,{frame.drawnOn[0],frame.drawnOn[1]}};
++        ++submissions[ring];
++        IOLockUnlock(gGPULock);
++        // Mix fast draws with the longer waits observed in the V106c samples.
++        unsigned delay=200+random()%5200;
++        if(random()%100==0)delay+=35000;
++        sleep_for(microseconds(delay));
++        retired[fYields].store(fLastFence);
++        sleep_for(microseconds(1000+random()%(fYields?24500:8700)));
++    }
++}
++int main(int argc,char **argv){
++    const int duration=argc>1?std::atoi(argv[1]):5;
++    assert(duration>0);
++    retired[0]=ticket;retired[1]=ticket-1;
++    const auto start=Clock::now(), end=start+seconds(duration);
++    auto report=start;
++    std::thread app(producer,true,end), desktop(producer,false,end);
++    uint32_t shown=0;
++    unsigned ready=0,expired=0;
++    while(Clock::now()<end){
++        auto next=Clock::now()+8333us;
++        uint32_t before=shown;
++        unsigned ms=(ready+expired)%32==0?0:((ready+expired)%4==0?3:500);
++        bool ok=MiniIOSurfaceDrawn(&frame,ms,shown);
++        assert(!held);
++        if(ok){
++            ++ready;
++            // Record completion before taking the producer lock for history.
++            uint32_t at[2]={retired[0].load(),retired[1].load()};
++            std::lock_guard<std::mutex> lock(gpu);
++            auto snap=history[shown%4096];
++            assert(snap.published==shown);
++            for(int r=0;r<2;++r)
++                assert(!snap.pair[r] || int32_t(at[r]-snap.pair[r])>=0);
++        }else{
++            ++expired;
++            assert(before==shown);
++        }
++        if(Clock::now()>=report){
++            std::printf("%lld s ready=%u expired=%u\n",(long long)duration_cast<seconds>(Clock::now()-start).count(),ready,expired);
++            std::fflush(stdout);
++            report+=300s;
++        }
++        sleep_until(next);
++    }
++    app.join();desktop.join();
++    assert(MiniIOSurfaceDrawn(&frame,0,shown) && shown==ticket);
++    std::printf("PASS %d s compositor=%llu app=%llu ready=%u expired=%u\n",duration,
++        (unsigned long long)submissions[0],(unsigned long long)submissions[1],ready,expired);
++}

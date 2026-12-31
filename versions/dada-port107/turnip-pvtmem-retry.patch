@@ -1,0 +1,16 @@
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3181,8 +3181,13 @@
+ 
+       VkResult result = tu_bo_init_new(dev, NULL, &pvtmem_bo->bo, total_size,
+                                        TU_BO_ALLOC_INTERNAL_RESOURCE, "pvtmem");
+       if (result != VK_SUCCESS) {
++         /* Growth dropped the device's old reference. A failed allocation
++          * must not leave the next shader with a stale, apparently large BO. */
++         pvtmem_bo->bo = NULL;
++         pvtmem_bo->per_fiber_size = 0;
++         pvtmem_bo->per_sp_size = 0;
+          mtx_unlock(&pvtmem_bo->mtx);
+          return result;
+       }
+    }

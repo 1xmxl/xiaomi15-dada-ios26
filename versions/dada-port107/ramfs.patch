@@ -1,0 +1,17 @@
+--- a/bsd/miscfs/ramfs/ramfs.c
++++ b/bsd/miscfs/ramfs/ramfs.c
+@@ -199,11 +199,10 @@
+ static vm_map_t ramfs_page_map[2];
+ static uint64_t ramfs_total_pages;
+ 
+-/* Keep total ramfs KVA to ~2.25 GiB (max_mem/4 + 320 MiB) so XNU's kmem_data/kmem_ptr
+- * ranges keep ~920+ MiB each for RedwoodGPU BOs and MiniIOSurface (zero KVA starvation).
+- */
++/* Bound both maps together to 2.25 GiB. The main map must also fit
++ * the arm64 single-map limit (2 GiB minus one page) on larger boots. */
+ KMEM_RANGE_REGISTER_DYNAMIC(ramfs_pages_0, &ramfs_page_range[0], ^{
+-	return (vm_map_size_t)trunc_page(max_mem / 4);
++	return (vm_map_size_t)trunc_page(MIN(max_mem / 4, 1984ULL << 20));
+ });
+ KMEM_RANGE_REGISTER_DYNAMIC(ramfs_pages_1, &ramfs_page_range[1], ^{
+ 	return (vm_map_size_t)trunc_page(320ULL << 20);

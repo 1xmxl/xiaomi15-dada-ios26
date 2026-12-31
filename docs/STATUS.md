@@ -1,6 +1,6 @@
 # 小米 15 · iOS 26 移植总进度与协作者拉取清单
 
-本文基于本地历史会话日志、版本报告和当前仓库内容整理，截至 **2026-12-27**。目标是让协作者拉取仓库后能看清哪些功能已完成、哪些仍待解决，以及还缺哪些需要本地准备的外部材料。
+本文基于本地历史会话日志、版本报告和当前仓库内容整理，截至 **2026-12-31（V107 / V107-RAM-Max）**。目标是让协作者拉取仓库后能看清哪些功能已完成、哪些仍待解决，以及还缺哪些需要本地准备的外部材料。
 
 ## 一、功能完成状态
 
@@ -10,10 +10,13 @@
 | --- | --- | --- |
 | 基础启动与全 8 核 | 已在小米 15（dada）上启动原生 iOS 26.6.2（23G90），2026-12-06 和 2026-12-09 日志确认 `8 of 8 processors are running` 及全 8 核进入桌面 | `base-dada/`、`current/` |
 | 免电脑 B 槽引导启动 | **2026-12-09 已实机跑通。** `boot_b` 刷入自启引导器、`darwin` 分区写入 `DADABOOT` 镜像并补齐 `vendor_boot_b`、`init_boot_b`、`dtbo_b`、`imagefv_b` 后，拔线等待 3 秒即可自动拉起全 8 核 iOS，A 槽原厂安卓保持完整 | [docs/AUTOBOOT.md](AUTOBOOT.md)、[Release dada-autoboot-v1](https://github.com/1xmxl/xiaomi15-dada-ios26/releases/tag/dada-autoboot-v1) |
-| 全屏显示与 120 Hz | 已从 2622 修正到面板全高 `1206 x 2670`，`dadascan=1`、`fb_hz=120` 和零拷贝扫屏均在实机运行 | `current/v97i-from-base.patch` |
-| 触控、按键、音频、触感、电池 | 已在日用配置中启用并运行。CS40L26A 触感、`dadagauge`、`dadaamp`、`dadaaudio=2`、`dadamic=3` 和 V97 电池原始温度读取已接入 | `current/v97i-from-base.patch`、`current/userland/v43/` |
-| GPU / Metal / Turnip | 已接通 Adreno 830 硬件完成中断、GMEM 分块渲染、Turnip 同步与 `RedwoodMetal` 桥接。历史实测 Geekbench 5 最高记录见 [README.md](../README.md)（V93 为 `1816 / 6338 / 19153`，V96b CPU 为 `1837 / 6839`） | `versions/dada-port83/`、`versions/dada-port86/`、`versions/dada-port93/` |
-| 系统应用注册 | 原生 `arm64e` 工具已实机注册 53 个缺失系统应用 | `current/userland/extras/dada_register_apps.m` |
+| 全屏显示与 120 Hz | 已从 2622 修正到面板全高 `1206 x 2670`，`dadascan=1`、`fb_hz=120` 和零拷贝扫屏均在实机运行。V107 合入双队列抢占、跨队列等待修正和混合着色器缓存预热 | `current/v97i-from-base.patch`、`versions/dada-port107/` |
+| 图形内存治理（V106c / V107） | **2026-12-31 实机复核通过。** 退出相机后图形缓冲区总量从 V105m 的 3,445 MiB 降至 321 MiB，每进程 960 MiB 大块常驻未再复现 | `versions/dada-port107/V106c-手测审核.md` |
+| 内存扩容至 9,151 MiB（V107-RAM-Max） | **2026-12-31 实机跑通。** 修复 `ramfs_pages_0` 申请超过 ARM64 单次 2 GiB KVA 限制导致的启动崩溃，单连续窗口扩至 `0x23c000000`（9,151 MiB 可用，开机空闲加文件缓存可用 6,607 MiB），实机 UEFI 报告总 type 7 空闲 11,100 MB | `versions/dada-port107/ramfs.patch`、`versions/dada-port107/work/dada_window.h` |
+| 双摄预览与拍照（OVX9100 / OV32B40） | 后摄与前摄在 V104d 至 V107 完成方向、Bayer 顺序与停流断电闭环，退出相机后硬件断电并停止出帧 | `versions/dada-port107/staged-camera/` |
+| 触控、按键、音频、触感、电池 | 已在日用配置中启用并运行。CS40L26A 触感、`dadagauge`、`dadaamp`、`dadaaudio=2`、`dadamic=3` 和电池温度与充电保护已接入 | `current/v97i-from-base.patch`、`versions/dada-port107/` |
+| GPU / Metal / Turnip | 已接通 Adreno 830 硬件完成中断、GMEM 分块渲染、Turnip 同步与 `RedwoodMetal` 桥接。历史实测 Geekbench 5 最高记录见 [README.md](../README.md)（V93 为 `1816 / 6338 / 19153`，V96b CPU 为 `1837 / 6839`） | `versions/dada-port83/`、`versions/dada-port86/`、`versions/dada-port93/`、`versions/dada-port107/` |
+| 系统应用与 Geekbench 注册 | 原生 `arm64e` 工具已实机注册 53 个缺失系统应用。V107 实机完成 Geekbench 5.4.4 与 6.1.0 安装、重启持久化注册与运行 | `current/userland/extras/dada_register_apps.m`、`versions/dada-port107/work/install_gb107.c` |
 | 独立基带注册 | V97b 独立注册模式在 A 槽临时启动中于第 5、20、50 秒三次均注册到 `NR5G-SA` 且分组域附着，关停后 EFS LUN5 零改写 | `versions/dada-port97b/report.md` |
 | 恢复原厂安卓容量 | 2026-12-22 已在测试机上移除 `darwin` 与 `var` 分区，恢复安装前主备 GPT 并扩容 `userdata` 收回约 64 GB 空间，用户已核对安卓正常 | 本机备份记录 |
 
