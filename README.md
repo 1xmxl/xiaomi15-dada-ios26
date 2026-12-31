@@ -12,7 +12,7 @@
 
 小米 15（dada，SM8750），iOS 26.6.2（23G90）。当前归档已更新至 **V107 / V107-RAM-Max（实机已启 9,151 MiB）** 及 **V108 / V109 / V110（均已完成离线双链、主机回归与独立审计，待实机验证）**（截至 2026-12-31），分别位于 [versions/dada-port107](versions/dada-port107)、[versions/dada-port108](versions/dada-port108)、[versions/dada-port109](versions/dada-port109) 和 [versions/dada-port110](versions/dada-port110)。
 
-**[V110 离线与审计记录](versions/dada-port110/V110-离线记录.md)** · **[V109 离线与审计记录](versions/dada-port109/V109-离线记录.md)** · **[V108 离线与审计记录](versions/dada-port108/V108-离线记录.md)** · **[V107 离线与构建记录](versions/dada-port107/V107-离线记录.md)** · **[V106c 手测审核](versions/dada-port107/V106c-手测审核.md)** · **[核对 V97i 基线源码和启动包](current/README.md)**
+**[V110 第一轮实机测试报告](versions/dada-port110/V110-r1-实机测试报告.md)** · **[V110 离线与审计记录](versions/dada-port110/V110-离线记录.md)** · **[V109 离线与审计记录](versions/dada-port109/V109-离线记录.md)** · **[V108 离线与审计记录](versions/dada-port108/V108-离线记录.md)** · **[V107 离线与构建记录](versions/dada-port107/V107-离线记录.md)** · **[V106c 手测审核](versions/dada-port107/V106c-手测审核.md)** · **[核对 V97i 基线源码和启动包](current/README.md)**
 
 [en3f 内核改动、audio21 源码与 Mav25 固件处理](current/en3f-audio21/README.md) · 由 @PdyLZY（SkyLZY-233）提供。
 
