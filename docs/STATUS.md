@@ -24,6 +24,7 @@
 
 | 项目 | 当前情况 |
 | --- | --- |
+| V109 触摸时序、Image4、PosterBoard、传感器 V2 与 Jetsam | **2026-12-31 已完成离线构建、双链一致性和全套主机回归（待实机验证）。** 在保留 V108 全部改动的基础上，新增 19.2 MHz `V53.Touch.plist` 只读 `bindfs` 挂载、移植并增强 `PosterBoard` 空 URL 防护（`po.dylib` / `libredwood26_poster.dylib`）、在 `GenericARMPE::start` 缺失时补齐四项 Image4 属性与 `/chosen/manifest-properties`、按 `dada_imu_orient=1` 放开正式 V2 运动快照并增加 `--diag` ADSP 空轮询计数，以及同步更新内核双份与内存盘 `com.apple.jetsamproperties.V53.plist` 中键盘与通话记录限额（`versions/dada-port109/`） |
 | V108 多段扩容、CPU 与 Wi-Fi 优化 | **2026-12-31 已完成离线构建、双链一致性和全套主机回归（待实机验证）。** 同一套内核支持默认 7.75 GiB、高地址多段约 9.88 GiB（10,119 MiB）及含低地址约 10.27 GiB（10,519 MiB），采用 32 页启动页表、2 MiB L2 块映射、紧凑页索引与精确物理内存分类。同步修复 F21 短采样重复记账、新增双传感器有界补偿与 12 秒轮末原子快照、加入 Wi-Fi 32 轮或 1.5 毫秒让出预算与长帧分段定位（`versions/dada-port108/`） |
 | V97i B 槽免电脑自启 | V97i 目前只做过插线 USB 临时启动。测试机 2026-12-22 已删除双系统分区，新 ROM 写入 B 槽自启仍待复测 |
 | en3f 内核改动与 audio21 | @PdyLZY 提供的源码、补丁和 Mav25 固件合并脚本已合入 `current/en3f-audio21/`，完成 21 份源码变换和离线合并核对。全量链接、插件重编和真机启动仍待验证 |
