@@ -1,0 +1,730 @@
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <IOKit/IOLib.h>
++#include "diag110.h"
+ #include <pexpert/pexpert.h>
+ #include <IOKit/IOLocks.h>
+ #include <IOKit/IOKitKeys.h>
+@@ -393,6 +394,7 @@
+ 	if (memory == NULL && surfaceMemoryDrainKept() > 0) {
+ 		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, options, bytes, PAGE_SIZE);
+ 	}
++	D110_PA(3,memory ? memory->getPhysicalSegment(0,NULL,kIOMemoryMapperNone) : 0,PAGE_SIZE,~0ull);
+ 	return memory;
+ }
+ 
+@@ -591,6 +593,13 @@
+ 	gSurfaceMaking = gSurfaceFreeing = 0;
+ }
+ 
++#include "surface110.h"
++void MiniIOSurface::syncBulkValuesSize(void)
++{
++	struct minisurf_shared *sh = shared();
++	sh->valuesSize = surf110_size(valuesSerializedSize, sh->attachments, sizeof(sh->attachments));
++}
++
+ /* The values changed: a new seed, and how much room a client needs to fetch them. */
+ void
+ MiniIOSurface::updateValuesState(void)
+@@ -602,13 +611,14 @@
+ 		OSSerialize * s = OSSerialize::binaryWithCapacity(4096);
+ 		if (s != NULL) {
+ 			if (values->serialize(s)) {
+-				size = s->getLength() + 8;
++				size = surf110_total(s->getLength(), 12);
+ 			}
+ 			s->release();
+ 		}
+ 	}
++	valuesSerializedSize = size;
++	syncBulkValuesSize();
+ 	sh->valuesSeed = (sh->valuesSeed + 2) | 1;
+-	sh->valuesSize = size;
+ }
+ 
+ static uint32_t
+@@ -1024,6 +1034,13 @@
+ 	struct minisurf_shared * sh = s->shared();
+ 	sh->registryID = 0x100000000ULL + sid;
+ 	sh->valuesSeed = 1;
++	s->valuesSerializedSize = 0;
++	if (props) {
++		OSData *ba = OSDynamicCast(OSData, props->getObject("IOSurfaceBulkAttachments"));
++		if (ba && ba->getLength() && ba->getLength() <= sizeof(sh->attachments))
++			memcpy(sh->attachments, ba->getBytesNoCopy(), ba->getLength());
++	}
++	s->syncBulkValuesSize();
+ 	sh->pixelSizeCasting = (uint8_t) dictNumber(props, "IOSurfacePixelSizeCastingAllowed", 1);
+ 	sh->displayable = 1;
+ 	sh->sysMemOnly = (uint8_t) dictNumber(props, "IOSurfaceSysMemOnly", 0);
+@@ -2214,7 +2231,13 @@
+ 	return name != 0 ? kIOReturnSuccess : kIOReturnNoMemory;
+ }
+ 
+-/* Requests about values start with the surface number in 8 bytes; the reply to a change is the new seed. */
++/* Selector 9/10/11. Resolve a legacy long key only if actually present. */
++static unsigned surface_key_offset(OSDictionary *dict, const uint8_t *in, size_t n)
++{
++	bool oldHit = n > 12 && in[8] && dict->getObject((const char *)in+8);
++	bool newHit = n > 12 && in[12] && dict->getObject((const char *)in+12);
++	return surf110_key(in, n, oldHit, newHit);
++}
+ static IOReturn
+ returnSeed(IOExternalMethodArguments * args, uint32_t seed)
+ {
+@@ -2238,7 +2261,9 @@
+ 		return kIOReturnBadArgument;
+ 	}
+ 	memcpy(&sid, in, sizeof(sid));
+-	obj = unserialize(in + 8, inSize - 8);
++	const bool modern = inSize >= 16 && surf110_binary(in+12, inSize-12);
++	const unsigned offset = !modern && (inSize < 16 || surf110_binary(in+8,inSize-8) || in[8]=='<') ? 8 : 12;
++	obj = unserialize(in + offset, inSize - offset);
+ 	array = OSDynamicCast(OSArray, obj);
+ 	if (array == NULL) {
+ 		OSSafeReleaseNULL(obj);
+@@ -2285,7 +2310,9 @@
+ 	ref = findRef(sid, false);
+ 	if (ref != NULL && ref->surface->values != NULL) {
+ 		MiniIOSurface * s = ref->surface;
+-		const char * key = (const char *) in + 8;
++		unsigned offset = surface_key_offset(s->values,in,inSize);
++		if (!offset || (inSize==13 && offset==12 && in[8] && in[9] && in[10] && in[11])) { IOLockUnlock(gSurfaceLock); return kIOReturnBadArgument; }
++		const char *key = (const char *)in + offset;
+ 
+ 		if (key[0] == 0) {
+ 			s->values->flushCollection();
+@@ -2300,11 +2327,11 @@
+ 	return ret == kIOReturnSuccess ? returnSeed(args, seed) : ret;
+ }
+ 
+-/* The reply: 4 bytes unused, the seed, then the serialized value (a dictionary when all were asked for). */
++/* Slot 1 is the values seed in both reply ABIs. */
+ IOReturn
+ IOSurfaceRootUserClient::methodCopyValue(IOExternalMethodArguments * args, const uint8_t * in, size_t inSize)
+ {
+-	uint32_t sid, header[2] = { 0, 0 };
++	uint32_t sid, header[3] = {0,0,0}, head = 0;
+ 	struct minisurf_client_ref * ref;
+ 	OSSerialize * s = NULL;
+ 	IOReturn ret = kIOReturnNotFound;
+@@ -2317,12 +2344,14 @@
+ 	IOLockLock(gSurfaceLock);
+ 	ref = findRef(sid, false);
+ 	if (ref != NULL && ref->surface->values != NULL) {
+-		const char * key = (const char *) in + 8;
++		head = surface_key_offset(ref->surface->values,in,inSize);
++		if (!head) { IOLockUnlock(gSurfaceLock); return kIOReturnBadArgument; }
++		const char *key = (const char *)in + head;
+ 		OSObject * value = key[0] ? ref->surface->values->getObject(key) : ref->surface->values;
+ 
+ 		header[1] = ref->surface->shared()->valuesSeed;
+ 		ret = kIOReturnSuccess;
+-		if (value != NULL && (key[0] != 0 || ref->surface->values->getCount() != 0)) {
++		if (value && (key[0] || ref->surface->values->getCount() || ref->surface->shared()->valuesSize)) {
+ 			s = OSSerialize::binaryWithCapacity(4096);
+ 			if (s == NULL || !value->serialize(s)) {
+ 				ret = kIOReturnNoMemory;
+@@ -2333,28 +2362,28 @@
+ 	}
+ 	IOLockUnlock(gSurfaceLock);
+ 
+-	total = (uint32_t) sizeof(header) + length;
++	total = surf110_total(length,head);
++	if (length && !total) ret = kIOReturnNoSpace;
+ 	if (ret == kIOReturnSuccess) {
+-		if (args->structureOutputDescriptor != NULL) {
++		if (!total) {
++			if (args->structureOutputDescriptor) args->structureOutputDescriptorSize = 0;
++			else args->structureOutputSize = 0;
++		} else if (args->structureOutputDescriptor != NULL) {
+ 			IOMemoryDescriptor * out = args->structureOutputDescriptor;
+ 
+ 			if (out->getLength() < total) {
+ 				ret = kIOReturnNoSpace;
+ 			} else if ((ret = out->prepare()) == kIOReturnSuccess) {
+-				out->writeBytes(0, header, sizeof(header));
+-				if (length != 0) {
+-					out->writeBytes(sizeof(header), s->text(), length);
+-				}
++				if (out->writeBytes(0, header, head) != head ||
++				    out->writeBytes(head, s->text(), length) != length) ret = kIOReturnNoSpace;
+ 				out->complete();
+-				args->structureOutputDescriptorSize = total;
++				args->structureOutputDescriptorSize = (ret == kIOReturnSuccess) ? total : 0;
+ 			}
+ 		} else if (args->structureOutput == NULL || args->structureOutputSize < total) {
+ 			ret = kIOReturnNoSpace;
+ 		} else {
+-			memcpy(args->structureOutput, header, sizeof(header));
+-			if (length != 0) {
+-				memcpy((uint8_t *) args->structureOutput + sizeof(header), s->text(), length);
+-			}
++			memcpy(args->structureOutput, header, head);
++			memcpy((uint8_t *)args->structureOutput + head, s->text(), length);
+ 			args->structureOutputSize = total;
+ 		}
+ 	}
+@@ -2405,6 +2434,7 @@
+ 				    kBulkAttachmentFields[i].to - kBulkAttachmentFields[i].from);
+ 			}
+ 		}
++		ref->surface->syncBulkValuesSize();
+ 		ret = kIOReturnSuccess;
+ 	}
+ 	IOLockUnlock(gSurfaceLock);
+@@ -2549,6 +2579,7 @@
+ 		ref = findRef((uint32_t) args->scalarInput[0], false);
+ 		if (ref != NULL) {
+ 			ref->surface->shared()->attachments[0x3a] = (uint8_t) args->scalarInput[1];
++			ref->surface->syncBulkValuesSize();
+ 		}
+ 		IOLockUnlock(gSurfaceLock);
+ 		return ref ? kIOReturnSuccess : kIOReturnNotFound;
+@@ -3074,6 +3105,7 @@
+ 				}
+ 			}
+ 		}
++		ref->surface->syncBulkValuesSize();
+ 	}
+ 	IOLockUnlock(gSurfaceLock);
+ 	return ref ? kIOReturnSuccess : kIOReturnNotFound;
+--- a/iokit/Kernel/MiniIOSurface.h
++++ b/iokit/Kernel/MiniIOSurface.h
+@@ -168,6 +168,8 @@
+ 	{
+ 		return kpixels && info.offset < info.allocSize ? kpixels + info.offset : NULL;
+ 	}
++	uint32_t valuesSerializedSize;
++	void syncBulkValuesSize(void);
+ 	void updateValuesState(void);
+ };
+ 
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -34,6 +34,7 @@
+ 
+ #define say(...) redwood_tl("dcpu: " __VA_ARGS__)
+ extern void redwood_tl(const char *format, ...) __printflike(1, 2);
++#include "diag110.inc"
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern processor_t thread_bind(processor_t processor);
+ extern processor_t cpu_to_processor(int cpu);
+@@ -4570,29 +4571,36 @@
+     uint32_t cur_cap, uint32_t top_sustained, uint32_t hw_sustained, uint32_t levels,
+     const uint32_t *khz, uint32_t prime_override_khz, uint32_t perf_busy_sum,
+     uint32_t prime_busy_sum, int32_t prime_temp_dc, int32_t batt_dc, uint32_t batt_therm_lvl,
+-    int fan_duty)
++    int fan_duty, uint32_t *why110)
+ {
+ 	if (!turbo_en) {
++		if (why110) why110[0]++;
+ 		return dada_cpu_prime_sc_boost_cap_w46(profile, panel_dark, compute_burst,
+ 		    cur_cap, top_sustained, hw_sustained, levels, khz, prime_override_khz,
+ 		    perf_busy_sum, prime_busy_sum, prime_temp_dc, batt_dc, batt_therm_lvl);
+ 	}
+ 	if (panel_dark || prime_override_khz != 0u || batt_therm_lvl != 0u ||
+ 	    khz == NULL || levels == 0u || (profile != 1 && profile != 2)) {
++		if (why110) why110[panel_dark ? 1 : prime_override_khz ? 2 : batt_therm_lvl ? 3 :
++		    !khz || !levels ? 4 : 5]++;
+ 		return cur_cap;
+ 	}
+ 	if (profile == 1 && !compute_burst) {
++		if (why110) why110[6]++;
+ 		return cur_cap;
+ 	}
+ 	if (cur_cap < top_sustained) {
++		if (why110) why110[7]++;
+ 		return cur_cap;
+ 	}
+ 	if (prime_busy_sum > 1250u || perf_busy_sum > 1500u) {
++		if (why110) why110[prime_busy_sum > 1250u ? 8 : 9]++;
+ 		return cur_cap;
+ 	}
+ 	bool active_fan = (fan_duty >= 40);
+ 	int32_t batt_lim = active_fan ? DADA_PRIME_TURBO_BATT_FAN_W52 : DADA_PRIME_TURBO_BATT_PAS_W52;
+ 	if (batt_dc > -2000 && batt_dc < 1500 && batt_dc >= batt_lim) {
++		if (why110) why110[10]++;
+ 		return cur_cap;
+ 	}
+ 	int32_t l15_lim = active_fan ? DADA_PRIME_TURBO_L15_FAN_DC_W52 : DADA_PRIME_TURBO_L15_PAS_DC_W52;
+@@ -4608,6 +4616,7 @@
+ 	} else if (prime_temp_dc < l13_lim) {
+ 		target_khz = DADA_PRIME_SC_MAX_KHZ_W46;    /* 4.09 GHz L13 hw_sustained */
+ 	} else {
++		if (why110) why110[11]++;
+ 		return cur_cap;
+ 	}
+ 
+@@ -4618,6 +4627,7 @@
+ 	while (top > cur_cap && khz[top] > target_khz) {
+ 		top--;
+ 	}
++	if (why110) why110[top > cur_cap ? 13 : 12]++;
+ 	return (top > cur_cap) ? top : cur_cap;
+ }
+ 
+@@ -5544,6 +5554,8 @@
+ 		}
+ 	}
+ 	/* frequency ceilings, for heat: every CPU domain at most dadacpu_khz (0: none), the GPU at most dadagpu_mhz */
++	uint32_t diag110=0, reasons110[14]={0}, uncovered110=0, damp110=0, delta110=0;
++	(void)PE_parse_boot_argn("cputop",&diag110,sizeof(diag110));
+ 	uint32_t boot_max_khz = 2400000;
+ 	struct dada_cpu_profile_cfg pcfg;
+ 	uint32_t cfg_gen_seen = g_cpu_cfg_gen;
+@@ -6219,13 +6231,16 @@
+ 		for (uint32_t d = 0; d < domains; d++) {
+ 			uint32_t b_khz = (d == 1u) ? bcaps.prime_max_khz : bcaps.perf_max_khz;
+ 			eff_cap[d] = cap[d];
++			if (diag110 && !short_sample && d == 1u && (!d96_covered[1] || dom_temp[1]<0))
++				uncovered110++;
+ 			if (d == 1u && d96_covered[1] && dom_temp[1] >= 0) {
+ 				int32_t prime_t = (dom_temp[1] > -2000 && dom_temp[1] < 1500) ? dom_temp[1] : temp;
+ 				eff_cap[d] = dada_cpu_prime_sc_turbo_cap_w52(g_prime_turbo_en != 0,
+ 				    g_cpu_profile, panel_dark, compute_burst, eff_cap[d],
+ 				    dom[d].top_sustained, dom[d].hw_sustained, dom[d].levels, dom[d].khz,
+ 				    g_prime_max_khz_override, domains > 0u ? busy_sum[0] : 0u, busy_sum[1],
+-				    prime_t, cpu_dc, g_batt_therm_en != 0 ? cpu_blvl : 0u, fan_duty_now);
++				    prime_t, cpu_dc, g_batt_therm_en != 0 ? cpu_blvl : 0u, fan_duty_now,
++				    diag110 && !short_sample ? reasons110 : NULL);
+ 			}
+ 			uint32_t pre_batt108 = eff_cap[d];
+             uint32_t batt108 = pre_batt108;
+@@ -6361,6 +6376,7 @@
+ 				    panel_dark, touch_stage, temp, fan_duty_now, level[d], want, knee_lvl,
+ 				    eff_cap[d], dom[d].khz, compute_burst);
+ 				if (damped < want) {
++					if (diag110 && !short_sample) { damp110++; delta110+=want-damped; }
+ 					want = damped;
+ 					__atomic_add_fetch(&g_stat_prime_ramp_damps, 1ull, __ATOMIC_RELAXED);
+ 				}
+@@ -6830,6 +6846,15 @@
+ 						say("D96 d=%u sel=%u fw=%d cap=%u base=%u hold=%u rise=%u miss=%u reuse=%u exp=%u\n",
+ 						    d,level[d],got,cap[d],h->shadow,h->held,h->recovered,h->missing,h->reused,h->expired);
+ 					}
++					if (diag110) {
++						report110();
++						say("D110 prime gap=%u miss=%u reuse=%u exp=%u ramp=%u lost=%u\n",
++						    uncovered110,heat96[1].missing,heat96[1].reused,heat96[1].expired,damp110,delta110);
++						say("D110 W52 off/dark/override/tier/table/profile/burst %u %u %u %u %u %u %u\n",
++						    reasons110[0],reasons110[1],reasons110[2],reasons110[3],reasons110[4],reasons110[5],reasons110[6]);
++						say("D110 W52 cap/pbusy/fbusy/batt/temp/nohigher/raised %u %u %u %u %u %u %u\n",
++						    reasons110[7],reasons110[8],reasons110[9],reasons110[10],reasons110[11],reasons110[12],reasons110[13]);
++					}
+ 					uint32_t span_s = (uint32_t)((stat_ns + (NSEC_PER_SEC / 2u)) / NSEC_PER_SEC);
+ 					uint32_t gpu_avg_pct = gpu_busy_sum / stat_samples / 10u;
+ 					if (span_s == 0u) {
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -540,6 +540,7 @@
+ 	return -1;
+ }
+ 
++#include "diag110.h"
+ /* a new zeroed table, -1 if none is left */
+ static int
+ space_new_table(struct gpu_space *space)
+@@ -629,6 +630,7 @@
+ 	if (level3 == NULL) {
+ 		return false;
+ 	}
++	D110_PA(0,phys,4096,PTE_ADDRESS|4095ull);
+ 	level3[address >> 12 & 0x1ff] = phys | attributes | PTE_PAGE;
+ 	space_dirty(space, at);
+ 	return true;
+@@ -2334,7 +2336,14 @@
+ #define RING_FENCE_AT(r)        (FENCE_AT + 0x10u * (r)) /* ... its fence (ring 0's is FENCE_AT), +8 the BV pipe's */
+ #define RING_TIMES_AT(r)        (TIMES_AT + 0x400u * (r)) /* ... its TIMES start and end stamps */
+ /* (default 1 since 29 October: g2k44/g2k45/g2k46 ran with it, no fault, smoother by the user; dadagpu_preempt=0: one ring) */
+-static TUNABLE(uint32_t, gpu_preempt_arg, "dadagpu_preempt", 0);
++static TUNABLE(uint32_t, gpu_preempt_long, "dadagpu_preempt", 0xffffffffu);
++static TUNABLE(uint32_t, gpu_preempt_short, "gq", 0);
++#define gpu_preempt_arg (gpu_preempt_long == 0xffffffffu ? gpu_preempt_short : gpu_preempt_long)
++static TUNABLE(uint32_t, gpu_w58, "dadagpu_w58", 1);
++static TUNABLE(uint32_t, gpu_llcc_mode, "dadagpu_llcc", 0);
++#include "w58_110.h"
++static struct w58_history gpu_history;
++extern uint64_t redwood_touch_last;
+ static bool preempt_on;                 /* two rings in use: everything below is gated on it */
+ static bool preempt_halted;             /* the GPU is being given back: the poll thread leaves the core alone */
+ static uint32_t last_ticket[RINGS];     /* each ring's last submission (Linux: a6xx_gpu->last_seqno[]) */
+@@ -3028,7 +3037,7 @@
+ 
+ static void
+ time_taken(uint64_t ticks, uint32_t which, int32_t pid, uint32_t ring_idx, bool preempted,
+-    uint64_t r0_delta_ticks)
++    uint64_t r0_delta_ticks, uint64_t start_ticks)
+ {
+ 	static const uint32_t under[6] = { 1920, 4800, 9600, 19200, 38400, 76800 };
+ 	unsigned by = 0;
+@@ -3075,6 +3084,18 @@
+ 	}
+ 	timed_count++;
+ 	pid_add(pid, ticks);
++	if (gpu_w58) {
++		bool recent = false;
++		if (floor_tier && floor_tier < 3u) {
++			uint64_t touch = __atomic_load_n(&redwood_touch_last, __ATOMIC_RELAXED);
++			uint64_t now = mach_absolute_time(), ns = 0;
++			if (touch && now >= touch) absolutetime_to_nanoseconds(now - touch, &ns);
++			recent = touch && ns < 1500000000ull;
++		}
++		floor_tier = w58_filter(&gpu_history, ring_idx, panel_dark || ticks > 9600000ull ? 0 : start_ticks,
++		    __atomic_load_n(&gpu_slumber_entries, __ATOMIC_ACQUIRE), eff_ticks, floor_tier,
++		    recent || panel_dark || r1_floor || preempted);
++	}
+ 	/* Stamp slow-submission clocks (>=1.5 ms = 28800 ticks, >=3.0 ms = 57600 ticks @ 19.2 MHz)
+ 	 * so active UI scrolling/blur is never trapped at 342 MHz / bus 3 after touch-boost expires. */
+ 	if (floor_tier >= 1u) {
+@@ -3136,7 +3157,7 @@
+ 					r0_delta = (r0_now > r0_snap) ? (r0_now - r0_snap) : 0ull;
+ 				}
+ 				time_taken(times[2 * slot + 1] - times[2 * slot], slot_ticket[r][slot], slot_pid[r][slot],
+-				    r, preempted, r0_delta);
++				    r, preempted, r0_delta, times[2 * slot]);
+ 			}
+ 		}
+ 	}
+@@ -3170,7 +3191,7 @@
+ 		uint32_t slot = ++timed % TIMES;
+ 
+ 		if (timed != 0 && times[2 * slot + 1] > times[2 * slot]) {
+-			time_taken(times[2 * slot + 1] - times[2 * slot], timed, times_pid[slot], 0u, false, 0ull);
++			time_taken(times[2 * slot + 1] - times[2 * slot], timed, times_pid[slot], 0u, false, 0ull, times[2 * slot]);
+ 		}
+ 	}
+ 	__atomic_store_n(&times_seq, seq + 2u, __ATOMIC_RELEASE);
+@@ -3919,6 +3940,40 @@
+ 
+ extern void dada_gpu_report(const char *why);
+ 
++static vm_offset_t ll_or[2], ll_and[2];
++static uint64_t ll_limit;
++static inline uint64_t ll_now(void) { return mach_absolute_time(); }
++static inline uint64_t ll_budget(void) { return ll_limit; }
++static inline void ll_pause(void) { __builtin_arm_yield(); }
++static uint32_t ll_status(unsigned i, bool all) { return rd((all ? ll_and[i] : ll_or[i])+4); }
++static void ll_write(unsigned i,unsigned off,uint32_t val) { wr(ll_or[i]+off,val); }
++static uint32_t ll_gread(unsigned i) { return G(i ? G8_GBIF_SCACHE_CNTL1 : G8_GBIF_SCACHE_CNTL0); }
++static void ll_gwrite(unsigned i,uint32_t v) { Gw(i ? G8_GBIF_SCACHE_CNTL1 : G8_GBIF_SCACHE_CNTL0,v); }
++#include "llcc110.h"
++static struct ll110 gpu_cache;
++static void gpu_llcc_boot(void)
++{
++	if (!gpu_llcc_mode || gpu_llcc_mode > 2 || gpu_cache.failed) return;
++	vm_offset_t version=ml_io_map(0x26864000ull,4096);
++	if (!version || (rd(version)>>24)!=6u) goto fault;
++	for (unsigned i=0;i<gpu_llcc_mode;i++) {
++		uint64_t offset = i ? 0xb000ull : 0x9000ull;
++		ll_or[i]=ml_io_map(0x26800000ull+offset,4096);
++		ll_and[i]=ml_io_map(0x26c00000ull+offset,4096);
++		if (!ll_or[i] || !ll_and[i]) goto fault;
++	}
++	nanoseconds_to_absolutetime(50000,&ll_limit);
++	gpu_cache.count=gpu_llcc_mode;
++	ll110_on(&gpu_cache,true);
++	if (!gpu_cache.failed) {
++		say("D110 LLCC slices=%u owned=%u routed=%u\n",gpu_cache.count,gpu_cache.owned,gpu_cache.routed);
++		return;
++	}
++fault:
++	gpu_cache.failed=true;
++	say("D110 LLCC disabled owned=%u routed=%u\n",gpu_cache.owned,gpu_cache.routed);
++}
++
+ /*
+  * a8xx_preempt_irq without the interrupt, and the a8xx_irq's CACHE_FLUSH_TS -> a8xx_preempt_trigger: with the lock
+  * held, every PREEMPT_POLL_US while a switch is in flight or a ring other than the current one has work. Linux takes
+@@ -3952,6 +4007,7 @@
+ 		granted = G(G8_GMU_GMU2HOST_INTR_INFO);
+ 	}
+ 	Gw(G8_GMU_GMU2HOST_INTR_CLR, 1u << 31);
++	if (gpu_cache.count) ll110_on(&gpu_cache, (granted & (1u << 31)) != 0);
+ 	__atomic_store_n(&gpu_slumber_entry_bus, 0u, __ATOMIC_RELEASE);
+ 	__atomic_store_n(&gpu_slumbering, false, __ATOMIC_RELEASE);
+ 	{
+@@ -5138,6 +5194,7 @@
+ 		lck_mtx_t *stop_sl_lock = preempt_on ? preempt_lock : gpu_slumber_lock;
+ 		if (stop_sl_lock != NULL) {
+ 			lck_mtx_lock(stop_sl_lock);
++			gpu_cache.stopping=true;
+ 			gpu_oob_wake_locked();
+ 			lck_mtx_unlock(stop_sl_lock);
+ 		}
+@@ -5153,6 +5210,11 @@
+ 			lck_mtx_lock(preempt_lock);
+ 			__atomic_store_n(&preempt_halted, true, __ATOMIC_RELEASE);  /* (the poll thread touches nothing from here on) */
+ 			lck_mtx_unlock(preempt_lock);
++		}
++		if (gpu_cache.count && stop_sl_lock && all_done()) {
++			lck_mtx_lock(stop_sl_lock);
++			ll110_off(&gpu_cache);
++			lck_mtx_unlock(stop_sl_lock);
+ 		}
+ 		say("the run is about to end: the GPU is given back (%s)\n", all_done() ? "idle" : "STILL AT WORK");
+ 		gpu_block_stop_for(poweroff);
+@@ -5305,6 +5367,7 @@
+ 		va_free_count = 1;
+ 		bzero((void *)core_scratch.memory, 4096);
+ 		to_memory(core_scratch.memory, 4096);
++		gpu_llcc_boot();
+ 		kept = true;
+ 		if (gpu_preempt_arg != 0) {
+ 			preempt_setup();
+@@ -6181,6 +6244,7 @@
+ 			lck_mtx_unlock(sl_lock);
+ 			return false;
+ 		}
++		if (gpu_cache.count) ll110_off(&gpu_cache);
+ 		__atomic_store_n(&gpu_slumber_entry_bus,
+ 		    __atomic_load_n(&gpu_cur_bus, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+ 		Gw(G8_GMU_HOST2GMU_INTR_SET, 1u << 31);   /* OOB GPU clear -> GMU collapses GX via IFPC */
+--- a/bsd/dev/hakios_dada_wifi.c
++++ b/bsd/dev/hakios_dada_wifi.c
+@@ -2747,6 +2747,11 @@
+ 	void *(*map_phys)(uint64_t pa, size_t n);
+ };
+ struct nw_wifi_stats { uint32_t stage, scans, frames, beacons, bss_seen; int last_err; };
++#include "wifi110.h"
++extern bool redwood_input_panel_is_dark(void);
++extern bool redwood_sta_busy(void);
++extern bool redwood_sta_present(void);
++extern void nw_wifi_status_get(struct nw_wifi_status *) __attribute__((weak));
+ /* weak: a kernel built without the driver's object (tools/mk-ath12k.sh; e.g. a redwood build) still links, and
+  * driver() finds nw_wifi_start NULL and says so */
+ extern struct nw_wifi_stats nw_wifi_stats __attribute__((weak));
+@@ -3876,19 +3881,31 @@
+ 	uint64_t active108 = 0, budget108, longest108 = 0, total108 = 0;
+     unsigned turns108 = 0, yields108 = 0;
+     nanoseconds_to_absolutetime(1500000, &budget108);
++	uint32_t diag110=0, dark_ms=8, poll_us=2000;
++	bool custom = PE_parse_boot_argn("dadawifi_pollus",&poll_us,sizeof(poll_us));
++	(void)PE_parse_boot_argn("cputop",&diag110,sizeof(diag110));
++	(void)PE_parse_boot_argn("wifi_dark_unjoined_ms",&dark_ms,sizeof(dark_ms));
++	uint64_t quiet_start=0, step110=0, poll110=0, misc110=0, yield110=0, idle110=0;
++	uint32_t backoff=0, last_scan=nw_wifi_stats.scans, last_frames=nw_wifi_stats.frames;
++	say("ath12k: idle %u us dark_unjoined=%u ms custom=%u\n",poll_us,MIN(dark_ms,20u),custom);
+     for (uint32_t i = 0, quiet = 0; ; i++) {
+ 		extern void hakios_dada_wlan_poll(void);
+ 		uint64_t begin108 = mach_absolute_time();
+         int moved = nw_wifi_step();
+-
++		uint64_t pumped = diag110 ? mach_absolute_time() : 0;
+ 		hakios_dada_wlan_poll();       /* the station attached once the driver's interface is up */
+-
++		uint64_t polled = diag110 ? mach_absolute_time() : 0;
+ 		if (rddm_at != 0 && !rddm_scanned && now_ms() - rddm_at > 3000) {
+ 			rddm_scanned = true;
+ 			rddm_scan();
+ 		}
+ 
+ 		uint64_t end108 = mach_absolute_time();
++		if (diag110) {
++			step110 += pumped - begin108;
++			poll110 += polled - pumped;
++			misc110 += end108 - polled;
++		}
+         uint64_t cost108 = end108 - begin108;
+         total108 += cost108;
+         if (cost108 > longest108) longest108 = cost108;
+@@ -3897,6 +3914,7 @@
+             ++yields108;
+             turns108 = 0;
+             dada_wifi_yield();
++			if (diag110) yield110 += mach_absolute_time() - end108;
+         }
+         if ((i & 32767u) == 32767u) {
+             uint64_t peak_ns, total_ns;
+@@ -3906,26 +3924,39 @@
+             absolutetime_to_nanoseconds(end108, &tick108);
+             say("D108 wifi steps=32768 driver_us=%llu peak_us=%llu yields=%u at_us=%llu\n",
+                 total_ns/1000, peak_ns/1000, yields108, tick108/1000);
++			if (diag110) {
++				say("D110 wifi ticks step=%llu poll=%llu rddm=%llu yield=%llu idle=%llu dark=%u\n",
++				    step110,poll110,misc110,yield110,idle110,backoff);
++				step110=poll110=misc110=yield110=idle110=backoff=0;
++			}
+             longest108 = total108 = yields108 = 0;
+         }
+         if (!moved) {
+             turns108 = 0;
+-            /* boot-arg dadawifi_pollus=N: the idle pause in microseconds (default 2 ms): how late the chip's
+-			 * interrupts are looked at -- a test of whether its death at the first radio work is a latency one */
+-			static uint32_t poll_us = 0xffffffffu;
+-
+-			if (poll_us == 0xffffffffu) {
+-				poll_us = 2000;
+-				(void)PE_parse_boot_argn("dadawifi_pollus", &poll_us, sizeof(poll_us));
+-				say("ath12k: the driver's idle pause: %u us (dadawifi_pollus)\n", poll_us);
+-			}
+-			if (poll_us >= 1000) {
+-				ms(poll_us / 1000);
+-			} else {
+-				us(poll_us);
+-			}
++			unsigned pause_us=poll_us;
++			if (!custom && dark_ms && nw_wifi_status_get && redwood_input_panel_is_dark() &&
++			    nw_wifi_stats.stage==6u && !nw_wifi_stats.last_err && !rddm_at &&
++			    !__atomic_load_n(&hakios_dada_wifi_init_active,__ATOMIC_RELAXED) && redwood_sta_present()) {
++				struct nw_wifi_status status = {0};
++				bool busy = redwood_sta_busy();
++				if (!busy) nw_wifi_status_get(&status);
++				unsigned ms110 = wifi110_ms(&quiet_start,now_ms(),dark_ms,custom,true,true,
++				    busy || redwood_sta_busy(),&status,last_scan!=nw_wifi_stats.scans ||
++				    last_frames!=nw_wifi_stats.frames);
++				if (ms110 && redwood_input_panel_is_dark()) {
++					pause_us=ms110*1000u;
++					if (diag110) backoff++;
++				}
++			} else quiet_start=0;
++			last_scan=nw_wifi_stats.scans;
++			last_frames=nw_wifi_stats.frames;
++			uint64_t idle_begin=diag110 ? mach_absolute_time() : 0;
++			if (pause_us >= 1000) ms(pause_us/1000);
++			else us(pause_us);
++			if (diag110) idle110+=mach_absolute_time()-idle_begin;
+ 			quiet += poll_us >= 2000 ? 1 : (i % (2000 / (poll_us ? poll_us : 1)) == 0);
+ 		} else {
++			quiet_start=0;
+ 			quiet = 0;
+ 		}
+ 		if ((nw_wifi_stats.stage >= 6u || nw_wifi_stats.last_err != 0 || i >= 4000u) && __atomic_load_n(&hakios_dada_wifi_init_active, __ATOMIC_RELAXED) != 0u) {
+--- a/bsd/dev/hakios_dada_camera.c
++++ b/bsd/dev/hakios_dada_camera.c
+@@ -40,6 +40,7 @@
+ #include "annibale_gcc_vote_private.h"
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++#include "diag110.h"
+ extern uint64_t kvtophys(vm_offset_t va);
+ extern kern_return_t thread_terminate(thread_t thread);
+ 
+@@ -193,10 +194,12 @@
+ 	    CAMERA_REGION_SIZE, PAGE_MASK, (ppnum_t)((1ULL << (36 - PAGE_SHIFT)) - 1u), 0,
+ 	    KMA_KOBJECT | KMA_ZERO | KMA_DATA,
+ 	    VM_KERN_MEMORY_BSD) != KERN_SUCCESS) {
++		D110_PA(1,0,CAMERA_REGION_SIZE,(1ull<<36)-1);
+ 		cam_region_vbase = 0;
+ 		say("failed to allocate camera frame buffer\n");
+ 		return false;
+ 	}
++	D110_PA(1,kvtophys(cam_region_vbase),CAMERA_REGION_SIZE,(1ull<<36)-1);
+ 	say("camera frame buffers at %#llx\n", (unsigned long long)kvtophys(cam_region_vbase));
+ 	return true;
+ }
+--- a/bsd/dev/redwood_ufshc.c
++++ b/bsd/dev/redwood_ufshc.c
+@@ -68,6 +68,7 @@
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
++#include "diag110.h"
+ extern uint64_t kvtophys(vm_offset_t va);       /* pmap_paddr_t */
+ extern boolean_t pmap_valid_address(uint64_t addr);
+ extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
+@@ -1628,11 +1629,13 @@
+ 
+ 			if (kmem_alloc_contig(kernel_map, &data, round_page(hc_slot_buffer), PAGE_MASK, 0, 0,
+ 			    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
++				D110_PA(2,0,round_page(hc_slot_buffer),~0ull);
+ 				hc_say("ufs: native: not used: no memory for the slots' buffers\n");
+ 				return false;
+ 			}
+ 			s->data = (uint8_t *)data;
+ 			s->data_pa = kvtophys(data);
++			D110_PA(2,s->data_pa,round_page(hc_slot_buffer),~0ull);
+ 			FlushPoC_DcacheRegion(data, hc_slot_buffer);
+ 		}
+ 		hc_make_tur(&c, 0, (uint8_t)i);
+--- a/bsd/dev/redwood_adsp.c
++++ b/bsd/dev/redwood_adsp.c
+@@ -5750,6 +5750,8 @@
+ 	uint32_t v26_coal = 1u;
+     uint32_t diag109 = 0, cycles109 = 0, empty109 = 0, fast109 = 0, dark109 = 0;
+     (void)PE_parse_boot_argn("cputop", &diag109, sizeof(diag109));
++	uint64_t slept110[2]={0}, work110[2]={0};
++	uint32_t loops110[2]={0}, activity110[2]={0}, glink110[2]={0};
+ 
+ 	(void)PE_parse_boot_argn("adsp_dark_idle_ms", &dark_idle_ms, sizeof(dark_idle_ms));
+ 	(void)PE_parse_boot_argn("v26_dark_coalesce", &v26_coal, sizeof(v26_coal));
+@@ -5767,7 +5769,9 @@
+ 		wait_us = redwood_adsp_link_wait_us_w21(wait_us, idle_loops, dark, sync_w, only_play);
+ 		uint32_t cur_kick;
+ 
++		uint64_t start110=diag109 ? mach_absolute_time() : 0;
+ 		adsp_link_sleep_us(wait_us, loop_kick_gen, adsp_link_dark_leeway_us(wait_us, dark, coalesce));
++		uint64_t awake110=diag109 ? mach_absolute_time() : 0;
+ 		cur_kick = __atomic_load_n(&link_kick_gen, __ATOMIC_ACQUIRE);
+ 		if (cur_kick != loop_kick_gen) {
+ 			/* Outbound TX kicked us out of deep sleep: stay at 1 ms poll until reply arrives */
+@@ -5778,6 +5782,7 @@
+ 			break;
+ 		}
+ 		uint32_t db_before = doorbell.glink + doorbell.smp2p;
++		uint32_t before110=diag109 ? doorbell.glink : 0;
+ 		doorbells();
+ 		bool had_activity = (doorbell.glink + doorbell.smp2p) != db_before;
+ 		bool saw_other_pkt = false, saw_play_done_pkt = false;
+@@ -5858,10 +5863,21 @@
+ 			__atomic_store_n(&link_only_play_done, 1u, __ATOMIC_RELEASE);
+ 		}
+         if (__builtin_expect(diag109 != 0, 0)) {
++			slept110[dark]+=awake110-start110;
++			work110[dark]+=mach_absolute_time()-awake110;
++			loops110[dark]++;
++			activity110[dark]+=had_activity;
++			glink110[dark]+=doorbell.glink-before110;
+             empty109 += !had_activity;
+             fast109 += wait_us == 1000u;
+             dark109 += dark;
+             if (++cycles109 == 8192u) {
++				for (unsigned idx=0;idx<2;idx++) {
++					printf("D110 GLINK dark=%u loops=%u busy=%u db=%u sleep_ticks=%llu work_ticks=%llu\n",
++					    idx,loops110[idx],activity110[idx],glink110[idx],slept110[idx],work110[idx]);
++					loops110[idx]=activity110[idx]=glink110[idx]=0;
++					slept110[idx]=work110[idx]=0;
++				}
+                 printf("D109 adsp cycles=8192 empty=%u wait1ms=%u dark=%u\n",
+                     empty109, fast109, dark109);
+                 cycles109 = empty109 = fast109 = dark109 = 0;
+--- a/bsd/dev/v103_sensors_inc/annibale_sensors_v103.c
++++ b/bsd/dev/v103_sensors_inc/annibale_sensors_v103.c
+@@ -169,6 +169,7 @@
+ 	.poll_count = 0,
+ };
+ 
++#include "../diag110.h"
+ static uint32_t sensor_reports;         /* for ANNIBALE_SENSORS_WAIT: samples of all sensors so far, under sensors_lck */
+ 
+ static void
+@@ -850,12 +851,15 @@
+ 	case ANNIBALE_SENSORS_WAIT: {
+ 		wait_result_t woken = THREAD_AWAKENED;
+ 
++		D110_SAMPLE(3);
+ 		lck_mtx_lock(&sensors_lck);
+ 		while (sensor_reports == *(uint32_t *)data && woken == THREAD_AWAKENED) {
++			D110_SAMPLE(4);
+ 			woken = lck_mtx_sleep(&sensors_lck, LCK_SLEEP_DEFAULT, (event_t)&sensor_reports, THREAD_ABORTSAFE);
+ 		}
+ 		*(uint32_t *)data = sensor_reports;
+ 		lck_mtx_unlock(&sensors_lck);
++		if (woken != THREAD_AWAKENED) D110_SAMPLE(5);
+ 		return woken == THREAD_AWAKENED ? 0 : EINTR;
+ 	}
+ 	case ANNIBALE_SENSORS_PROX_MODE:
+--- a/bsd/dev/v103_sensors_inc/annibale_sensors_ssc.inc
++++ b/bsd/dev/v103_sensors_inc/annibale_sensors_ssc.inc
+@@ -562,6 +562,7 @@
+ 	stream->sample.received_at = mach_absolute_time();
+ 	stream->sample.ssc_status = status;
+ 	uint32_t count = ++stream->sample.sequence;
++	D110_SAMPLE(stream==&ssc_accel ? 0 : stream==&ssc_gyro ? 1 : 2);
+ 	sensor_reported_locked();
+ 	int32_t xyz[3];
+ 	memcpy(xyz, stream->sample.sensor_xyz_milli, sizeof(xyz));

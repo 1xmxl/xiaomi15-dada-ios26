@@ -2,7 +2,7 @@
 
 **[项目总进度、已完成与未完成清单及缺项说明](docs/STATUS.md)**。默认分支 `main` 已同步全部文档、构建脚本与工具。
 
-**[本项目支持免电脑引导启动](docs/AUTOBOOT.md) · [下载免电脑引导制作工具（dada-autoboot-tool.zip）](https://github.com/1xmxl/xiaomi15-dada-ios26/releases/download/dada-autoboot-v1/dada-autoboot-tool.zip)**。B 槽刷入自启引导器并在 `darwin` 分区写入 `DADABOOT` 镜像后，开机拔线 3 秒即可自动拉起 iOS（2026-12-09 已用 v40 实机跑通全 8 核，V97i 尚未复测自启）。
+**[本项目支持免电脑引导启动](docs/AUTOBOOT.md) · [下载免电脑引导制作工具（dada-autoboot-tool.zip）](https://github.com/1xmxl/xiaomi15-dada-ios26/releases/download/dada-autoboot-v1/dada-autoboot-tool.zip)**。B 槽刷入自启引导器并在 `darwin` 分区写入 `DADABOOT` 镜像后，开机拔线 3 秒即可自动拉起 iOS（2027-01-01 已用 V116 在 B 槽完成 8 核 10.27 GiB 脱机固化实机验收，A 槽原厂安卓完整保留）。
 
 **[下载 V97i 开发包](https://github.com/1xmxl/xiaomi15-dada-ios26/releases/download/v97i-dsu-preview/V97i-devkit.zip) · [修改代码、重新打包和手机测试](docs/PHONE-TEST.md)**。真机需要匹配的 23G90 系统卷。预览版尚未完成真机验收。
 
@@ -10,9 +10,9 @@
 
 **[协作看板与任务认领](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/1)** · [协作指南和团队名单](CONTRIBUTING.md) · [新建任务或反馈问题](https://github.com/1xmxl/xiaomi15-dada-ios26/issues/new/choose)
 
-小米 15（dada，SM8750），iOS 26.6.2（23G90）。当前归档已更新至 **V107 / V107-RAM-Max（实机已启 9,151 MiB）** 及 **V108 / V109 / V110（均已完成离线双链、主机回归与独立审计，待实机验证）**（截至 2026-12-31），分别位于 [versions/dada-port107](versions/dada-port107)、[versions/dada-port108](versions/dada-port108)、[versions/dada-port109](versions/dada-port109) 和 [versions/dada-port110](versions/dada-port110)。
+小米 15（dada，SM8750），iOS 26.6.2（23G90）。当前归档已更新至 **V116（实机已通过 7 核诊断验收与 B 槽免电脑 8 核 10.27 GiB 脱机固化）**（截至 2027-01-01），V107 至 V116 完整脱敏源码与审计记录分别位于 [versions/dada-port107](versions/dada-port107) 至 [versions/dada-port116](versions/dada-port116)。
 
-**[V110 第一轮实机测试报告](versions/dada-port110/V110-r1-实机测试报告.md)** · **[V110 离线与审计记录](versions/dada-port110/V110-离线记录.md)** · **[V109 离线与审计记录](versions/dada-port109/V109-离线记录.md)** · **[V108 离线与审计记录](versions/dada-port108/V108-离线记录.md)** · **[V107 离线与构建记录](versions/dada-port107/V107-离线记录.md)** · **[V106c 手测审核](versions/dada-port107/V106c-手测审核.md)** · **[核对 V97i 基线源码和启动包](current/README.md)**
+**[V116 实机验收与 8 核固化报告](versions/dada-port116/V116-实机验收与8核固化报告.md)** · **[V116 离线与审计记录](versions/dada-port116/V116-离线记录.md)** · **[V115 离线记录](versions/dada-port115/V115-离线记录.md)** · **[V114 离线记录](versions/dada-port114/V114-离线记录.md)** · **[V112 诊断与 V113 方案](versions/dada-port112/V112-实机诊断与V113方案.md)** · **[V110 第一轮实机测试报告](versions/dada-port110/V110-r1-实机测试报告.md)** · **[核对 V97i 基线源码和启动包](current/README.md)**
 
 [en3f 内核改动、audio21 源码与 Mav25 固件处理](current/en3f-audio21/README.md) · 由 @PdyLZY（SkyLZY-233）提供。
 
@@ -24,11 +24,12 @@
 
 | 项目 | 已有证据 | 尚待确认 |
 |---|---|---|
-| 显示 | V84 至 V86 的桌面图标和上滑闪屏有所改善。[V97a](versions/dada-port97a/report.md) 修正 IOSurface 复用时的内容版本追踪。[V107](versions/dada-port107/V107-离线记录.md) 合入红魔双队列抢占、跨队列等待与混合着色器缓存预热 | 高负载偶发长帧（frame-enc）与控制中心和子菜单掉帧仍在排查 |
-| 图形内存 | [V106c 手测审核](versions/dada-port107/V106c-手测审核.md) 实机验证每进程 960 MiB 大块常驻未复现，退出相机后图形缓冲区总量由 V105m 的 3,445 MiB 降至 321 MiB | 长时间多应用切换下的峰值仍待复测 |
-| 内存扩容 | [V107-RAM-Max](versions/dada-port107/ramfs.patch) 限制 `ramfs_pages_0` 单次上限为 1,984 MiB 并使用 9,152 MiB 连续窗口，实机识别 9,151 MiB（开机可用 6,607 MiB），实机固件总空闲 11,100 MB | 10 GiB 以上多段非连续物理内存方案评估中 |
-| 双摄 | 后摄 OVX9100 与前摄 OV32B40 已支持预览、拍照、停流与硬件断电（[staged-camera](versions/dada-port107/staged-camera)） | 夜景画质与长时稳定性继续优化 |
-| 日用功耗与 CPU | [V107](versions/dada-port107/V107-离线记录.md) 接入红魔 v78 无风扇温控与 GPU 上限联动，实机跑通 Geekbench 5/6 注册与启动 | 后台下载与温控叠加导致的降频和 CPU 性能偏低正在排查 |
+| 显示与桌面流畅度 | V110 修正 `MiniIOSurface` 12 字节头 ABI 与 Spotlight 图标，V113 补全 15 个壁纸扩展 PNG 工厂，V114 加入 `scene114` 场景重激活退避，V116 静置 `SpringBoard` CPU 降至 `24.8 ms / 5.1 s`、整机 `7,491 ms / 15 s` | 极端高负载长帧与暗屏功耗长测 |
+| 图形内存 | V116 实机多应用与相机切换后 `backboardd` 本地显存从峰值 `841 MB` 自行回落至 `676 MB`（`bo=894 MB`），每进程 960 MiB 异常常驻未复现 | 多小时重负载长测 |
+| 内存扩容与口径 | V108–V115 落地多段物理内存并修复 `wired` 虚高 1,304 MiB 及 Jetsam 阈值日志，V116 实机识别 `10,519 MB`（`10.27 GiB`），开机 `wired 1,121 MB`、可用 `7,905 MB`，真实杀后台线 `824 / 412 MB` | 长期重负载下内存压缩行为 |
+| 双摄 | 后摄 OVX9100 与前摄 OV32B40 实机支持预览、拍照、方向校正、停流与硬件断电（[V116 报告](versions/dada-port116/V116-实机验收与8核固化报告.md)） | 夜景画质与长时录像 |
+| CPU 性能、温控与设置稳定性 | V114 加散热风扇 Geekbench 6 实测单核 `2,115` / 多核 `7,081`（10.27 GiB 持平），V116 精准修复 `Preferences` 退后台 `CoreBluetooth _sendBarrier` 死等，三次退出零 `0x8badf00d` | 无散热长时间高负载温控表现 |
+| B 槽 8 核脱机固化 | V116 在 B 槽刷入 `dada115-autoboot.img`、`darwin` 写入 10.27 GiB 8 核 `DADABOOT`，实机通过拔线冷启、息屏 1 分钟喂狗唤醒、墙插充电器开机与 USB 救援，A 槽原厂安卓完整保留 | 按需为 B 槽写入永久 `successful` 标志 |
 | 独立注册 | [V97b](versions/dada-port97b/result97b.json) 在第 5、20、50 秒均注册 NR5G-SA，分组域已附着 | 用户数据会话、短信和语音 |
 | iOS 接管 | [V97i](versions/dada-port97i/report.md) 三次主卡就绪，第 50 秒搜网，约第 54 秒复位 | 注册、移动数据、短信和语音 |
 
@@ -46,7 +47,20 @@ Geekbench 5 实机读数。空白项未记分。不同版本和不同轮次的�
 | V95 | 1780 | 6224 | |
 | V96b | 1837 | 6839 | |
 
-V96b 缺少跑分过程日志。尚未测量 V97i 峰值，无法根据旧成绩判断新版性能或功耗。按实际负载、频点和热限制记录定位瓶颈，保留动态调频。
+Geekbench 6 实机读数（7 核 USB 模式对照，不同散热与诊断配置单列）。
+
+| 版本与条件 | CPU 单核 | CPU 多核 | 说明 |
+|---|---:|---:|---|
+| V110（7.75 GiB、`--diag`、无外部散热） | 1873 | 4633 | 修复 `SpringBoard` 空转与壁纸风暴前基线 |
+| V114（7.75 GiB、无采样、加风扇散热） | 2115 | 7081 | 同期 10.27 GiB 档跑分持平，高峰仍余 5,523 MB 可用 |
+
+## 本地编译最新版说明
+
+`versions/dada-port116/work/` 保存了完整脱敏补丁、用户态 dylib 源码、引导器生成脚本与主机回归测试。若要在本地从源码编译最新版内核和组件，需要在 Linux 环境（物理机、虚拟机或 WSL2）备齐以下条件后，按脚本中的占位符（`LOCAL_USER`、`BUILD_USER`、`BUILD_HOST`、`LOCAL_BUILD_KEY`）替换为你本机路径再运行。
+
+- Clang 21、LLD 21、支持 `arm64e` 的 Darwin `ld64` 链接器、iOS SDK、Python 3 及 GCC/Clang ASan/UBSan/TSan 运行库。
+- 自行准备干净 XNU 源码与本地 23G90 系统卷构建素材（仓库不含 Apple 受版权保护二进制、IPSW 或厂商固件）。
+- 历史上增量链接脚本部分沿用了原 Linux 构建缓存中的基线对象文件，全新环境从零全量编译需先配合 [docs/BUILD-23G90.md](docs/BUILD-23G90.md) 与 [tools/prepare_v97i.py](tools/prepare_v97i.py) 准备好干净 XNU 基线对象。
 
 ## 离线验证
 
