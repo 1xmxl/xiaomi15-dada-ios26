@@ -1,0 +1,182 @@
+--- a/bsd/dev/redwood_ufs.c
++++ b/bsd/dev/redwood_ufs.c
+@@ -77,17 +77,12 @@
+  * (blocks 0..1374207) and the two cryptexes behind it (..2042367). The loader keeps the same
+  * bounds and the GUIDs of the partition besides (xnuloader/loader.c, BLOCK_WRITE_FIRST).
+  */
+-#define UFS_WRITE_FIRST    0ULL                        /* dedicated var partition: whole blocks from 0 */
+-#define UFS_DARWIN_FIRST   53659648ULL                 /* Xiaomi 15 var partition first LBA on LUN 0 */
+-#define UFS_DARWIN_BLOCKS  10382120ULL                 /* Xiaomi 15 var partition size (39.60 GiB) */
+-/*
+- * Bounded writable 21.60 GiB HFSX+Journal window inside var [18.00 GiB, 39.60 GiB).
+- * Leaves legacy var_store slots 0 ([0..1.5 GiB]) and 1 ([16..17.6 GiB]) 100% untouched for
+- * lossless one-time migration and instant rollback.
+- */
++/* Dual32: only the dedicated 12 GiB HFSX device may write. No legacy slots. */
++#define UFS_DARWIN_FIRST   60895744ULL
++#define UFS_DARWIN_BLOCKS  3145728ULL
+ #define UFS_HFS_MINOR      BLOCK_MAX_PARTS
+-#define UFS_HFS_REL_FIRST  4718592ULL                  /* 18.00 GiB in 4 KiB blocks */
+-#define UFS_HFS_BLOCKS     (UFS_DARWIN_BLOCKS - UFS_HFS_REL_FIRST) /* 5,663,528 blocks = 21.60 GiB */
++#define UFS_HFS_REL_FIRST  0ULL
++#define UFS_HFS_BLOCKS     UFS_DARWIN_BLOCKS
+ #define UFS_HFS_OFFSET     (UFS_HFS_REL_FIRST * 4096ULL)
+ #define UFS_HFS_BYTES      (UFS_HFS_BLOCKS * 4096ULL)
+ #define UFS_HFS_ABS_FIRST  (UFS_DARWIN_FIRST + UFS_HFS_REL_FIRST)
+@@ -682,59 +677,13 @@
+ 	return ufs_read_mailbox(part, offset, dst, len);
+ }
+ 
+-/*
+- * Whole blocks [offset, offset + len) of the one partition that takes writes, from src, through
+- * the loader. This kernel's own driver never writes -- its whitelist of commands has no write in
+- * it -- so for the length of a write its transfer list goes out and UEFI's driver, which the
+- * loader calls, has the controller again; reads meanwhile go through the loader too (ufs_read),
+- * which is slower and right. Nothing of iOS waits on this but the writer itself: the data volume
+- * is in memory (ramfs) and only its copy for the next boot is written here.
+- */
+-static int
+-ufs_write(uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len)
+-{
+-	uint64_t nbs, per;
+-	int error = 0;
+-
+-	if (!ufs_ready || ufs_write_part < 0 || part != (uint32_t)ufs_write_part) {
+-		ufs_write_refused++;
+-		return EROFS;
+-	}
+-	nbs = ufs_page->part[part].block_size;
+-	if (len == 0 || offset % nbs != 0 || len % nbs != 0) {
+-		return EINVAL;          /* whole blocks only: nothing is read before a write */
+-	}
+-	if (offset / nbs < UFS_WRITE_FIRST || offset > ufs_part_bytes(part) ||
+-	    len > ufs_part_bytes(part) - offset) {
+-		/* the iOS volume, the cryptexes, and anything past the partition's end: never */
+-		ufs_write_refused++;
+-		return EROFS;
+-	}
+-	per = ufs_buffer_size / nbs;
+-	lck_mtx_lock(&ufs_write_mtx);
+-	/*
+-	 * The list goes out once, at the first write, and comes back when the device is closed: a
+-	 * whole data volume is written a bufferful at a time, and switching the controller's list
+-	 * for each of those would say so a hundred times over and buy nothing. ufs_native_on is
+-	 * cleared first, so that a reader about to start goes the other way of its own accord; one
+-	 * already inside this kernel's driver gets an error and is sent the other way by
+-	 * ufs_write_busy.
+-	 */
+-	if (ufs_native_on && ufs_lun[part] == 0) {
+-		error = ufshc_write(0, ufs_lun_offset[part] + offset, src, len);
+-		if (error == 0) {
+-			ufs_writes++;
+-			ufs_write_bytes += len;
+-		}
+-	} else {
+-		ufs_write_refused++;
+-		error = EROFS;
+-	}
+-	lck_mtx_unlock(&ufs_write_mtx);
+-	if (error != 0) {
+-		ufs_write_errors++;
+-	}
+-	return error;
++/* Never allow the legacy raw writer to alias HFSX. */
++static int
++ufs_write(__unused uint32_t part, __unused uint64_t offset, __unused const uint8_t *src,
++    __unused uint64_t len)
++{
++	os_atomic_inc(&ufs_write_refused, relaxed);
++	return EROFS;
+ }
+ 
+ /* The writing over: this kernel's own transfer list back in, and reads through it again. */
+@@ -752,7 +701,7 @@
+ 	lck_mtx_unlock(&ufs_write_mtx);
+ }
+ 
+-/* ---- bounded 21.60 GiB HFSX block+char device (/dev/ufs_hfs, /dev/rufs_hfs) ---- */
++/* ---- bounded 12 GiB HFSX block+char device (/dev/ufs_hfs, /dev/rufs_hfs) ---- */
+ 
+ static bool
+ ufs_hfs_span_ok(uint64_t offset, uint64_t len)
+@@ -847,6 +796,9 @@
+ 	if (part == UFS_HFS_MINOR) {
+ 		return ufs_hfs_ready ? 0 : ENXIO;
+ 	}
++	if (ufs_write_part >= 0 && part == (uint32_t)ufs_write_part) {
++		return ENXIO;
++	}
+ 	if (part >= ufs_parts || (ufs_page->part[part].flags & BLOCK_PART_UNIT)) {
+ 		return ENXIO;
+ 	}
+@@ -856,18 +808,10 @@
+ 	return 0;
+ }
+ 
+-/* The same, for the character devices: ufs_hfs and the var_store partition may be opened for write. */
++/* Apply the same access restrictions to raw and block nodes. */
+ static int
+ ufs_copen(dev_t dev, int flags, int devtype, proc_t p)
+ {
+-	uint32_t part = (uint32_t)minor(dev);
+-
+-	if (part == UFS_HFS_MINOR) {
+-		return ufs_hfs_ready ? 0 : ENXIO;
+-	}
+-	if ((flags & FWRITE) && ufs_write_part >= 0 && part == (uint32_t)ufs_write_part) {
+-		flags &= ~FWRITE;
+-	}
+ 	return ufs_open(dev, flags, devtype, p);
+ }
+ 
+@@ -1174,7 +1118,7 @@
+ }
+ 
+ /*
+- * A write to /dev/rufs_var (legacy var_store) or /dev/rufs_hfs (21.60 GiB HFSX): whole 4K blocks.
++ * A write to /dev/rufs_var (legacy var_store) or /dev/rufs_hfs (12 GiB HFSX): whole 4K blocks.
+  */
+ static int
+ ufs_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
+@@ -1958,9 +1902,7 @@
+ 			ufs_write_part = (int)i;
+ 		}
+ 		if (ufs_write_part >= 0) {
+-			printf("ufs: /dev/rufs_var takes writes, whole blocks from %llu on (%llu MB of it); "
+-			    "everything else of the storage is read only\n", UFS_WRITE_FIRST,
+-			    (UFS_DARWIN_BLOCKS - UFS_WRITE_FIRST) * 4096 >> 20);
++			printf("ufs: Dual32 HFSX candidate, legacy var_store disabled\n");
+ 		} else {
+ 			printf("ufs: nothing takes writes: darwin is not among the partitions\n");
+ 		}
+@@ -2004,14 +1946,15 @@
+ 			}
+ 		} else if (ufs_native_map(true)) {
+ 			ufs_native_mapped = true;
+-			if (ufs_write_part >= 0 && ufs_lun[ufs_write_part] == 0) {
++			if (ufs_write_part >= 0 && ufs_lun[ufs_write_part] == 0 &&
++			    ufs_lun_offset[ufs_write_part] == UFS_HFS_ABS_FIRST * 4096ULL) {
+ 				ufshc_set_write_window(0, UFS_DARWIN_FIRST, UFS_DARWIN_BLOCKS);
+ 				if (devfs_make_node(makedev(ufs_bmajor, UFS_HFS_MINOR), DEVFS_BLOCK,
+ 				    UID_ROOT, GID_OPERATOR, 0640, "ufs_hfs") != NULL &&
+ 				    devfs_make_node(makedev(ufs_cmajor, UFS_HFS_MINOR), DEVFS_CHAR,
+ 				    UID_ROOT, GID_OPERATOR, 0640, "rufs_hfs") != NULL) {
+ 					ufs_hfs_ready = 1;
+-					printf("ufs: bounded writable /dev/[r]ufs_hfs ready: LUN 0 LBA %llu..%llu (%llu MiB HFSX window; var_store [0..18 GiB) untouched)\n",
++					printf("ufs: bounded writable /dev/[r]ufs_hfs ready: LUN 0 LBA %llu..%llu (%llu MiB HFSX window; raw var_store disabled)\n",
+ 					    UFS_HFS_ABS_FIRST, UFS_HFS_ABS_FIRST + UFS_HFS_BLOCKS - 1,
+ 					    UFS_HFS_BYTES >> 20);
+ 				}
+--- a/bsd/dev/redwood_ufshc.c
++++ b/bsd/dev/redwood_ufshc.c
+@@ -335,8 +335,8 @@
+ }
+ 
+ #define UFSHC_VAR_LUN       0u
+-#define UFSHC_VAR_FIRST_LBA 53659648ULL
+-#define UFSHC_VAR_BLOCKS    10382120ULL
++#define UFSHC_VAR_FIRST_LBA 60895744ULL
++#define UFSHC_VAR_BLOCKS    3145728ULL
+ static bool hc_write_enabled;
+ static uint64_t hc_write_first, hc_write_blocks;
+ 

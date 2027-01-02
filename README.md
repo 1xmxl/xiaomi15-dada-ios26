@@ -1,5 +1,7 @@
 # 小米 15 · iOS 26 移植
 
+**[V98 三槽与六槽显示对照测试](docs/V98-DSU.md)**。实验分支使用 USB 临时引导和 23G90 DSU，尚未通过真机验收。
+
 **[项目总进度、已完成与未完成清单及缺项说明](docs/STATUS.md)**。默认分支 `main` 已同步全部文档、构建脚本与工具。
 
 **[本项目支持免电脑引导启动](docs/AUTOBOOT.md) · [下载免电脑引导制作工具（dada-autoboot-tool.zip）](https://github.com/1xmxl/xiaomi15-dada-ios26/releases/download/dada-autoboot-v1/dada-autoboot-tool.zip)**。B 槽刷入自启引导器并在 `darwin` 分区写入 `DADABOOT` 镜像后，开机拔线 3 秒即可自动拉起 iOS（2027-01-01 已用 V116 在 B 槽完成 8 核 10.27 GiB 脱机固化实机验收，A 槽原厂安卓完整保留）。

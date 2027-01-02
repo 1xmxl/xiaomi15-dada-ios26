@@ -523,12 +523,15 @@ input_thread(__unused void *arg)
 			    t.type == REDWOOD_TOUCH_DOWN ? "DOWN" : t.type == REDWOOD_TOUCH_UP ? "UP  " : "move",
 			    t.finger, t.x, t.y, t.x * 100.0 / 65535, t.y * 100.0 / 65535);
 		}
+#if !defined(DADA_DUAL32_RECOVERY) || defined(DADA_DOUBLE_TAP_WAKE)
 		uint64_t session = wake_since;
 		enum wake_action action = wake_touch(&taps, &t, session);
+#endif
 		if (t.type > REDWOOD_TOUCH_UP) {
 			if (buttons != NULL) {
 				send_button(buttons, &t);
 			}
+#if !defined(DADA_DUAL32_RECOVERY) || defined(DADA_DOUBLE_TAP_WAKE)
 		} else if (action == WAKE_DOUBLE_TAP && buttons != NULL && wake_since == session) {
 			struct redwood_touch press = { .time = t.time, .type = REDWOOD_BUTTON_DOWN, .finger = REDWOOD_BUTTON_LOCK };
 
@@ -537,6 +540,9 @@ input_thread(__unused void *arg)
 			send_button(buttons, &press);
 			say("redwood: input: D123 double tap wake\n");
 		} else if (action == WAKE_PASS) {
+#else
+		} else {
+#endif
 			send_touch(screen, &t);
 			if (touch_latency) {
 				say("tl: i %u posted %llu read %llu sent %llu\n", t.type, micros(t.time), micros(read_at),
@@ -872,8 +878,10 @@ __attribute__((used)) static struct {
 	const void *original;
 } interposers[] __attribute__((section("__DATA,__interpose"))) = {
 	{ (const void *)(uintptr_t)&big_pthread_create, (const void *)(uintptr_t)&pthread_create },
+#ifndef DADA_DUAL32_RECOVERY
 	{ (const void *)(uintptr_t)&rw_exit, (const void *)(uintptr_t)&exit },
 	{ (const void *)(uintptr_t)&rw_underscore_exit, (const void *)(uintptr_t)&_exit },
+#endif
 	{ (const void *)(uintptr_t)&rw_swap_begin, (const void *)(uintptr_t)&IOMobileFramebufferSwapBegin },
 	{ (const void *)(uintptr_t)&rw_swap_end, (const void *)(uintptr_t)&IOMobileFramebufferSwapEnd },
 	{ (const void *)(uintptr_t)&rw_swap_set_layer, (const void *)(uintptr_t)&IOMobileFramebufferSwapSetLayer },
@@ -1734,7 +1742,11 @@ rw_say_pc(const char *tag, unsigned t, const char *what, uintptr_t pc)
 {
 	Dl_info dl;
 
+#if defined(DADA_DUAL32_RECOVERY) && defined(DADA_MIGRATION_ACTIVITY) && __has_feature(ptrauth_calls)
+	pc = (uintptr_t)__builtin_ptrauth_strip((void *)pc, 0);
+#else
 	pc &= 0x0000007fffffffffUL;
+#endif
 	if (pc != 0 && dladdr((void *)pc, &dl) && dl.dli_fname != NULL) {
 		const char *image = strrchr(dl.dli_fname, '/') ? strrchr(dl.dli_fname, '/') + 1 : dl.dli_fname;
 		say("redwood: sample %s t%u %s %s+%#lx %s\n", tag, t, what, image, (unsigned long)(pc - (uintptr_t)dl.dli_fbase),
@@ -1753,12 +1765,20 @@ rw_sample(void *context)
 	thread_t self = mach_thread_self();
 	/* copied while a thread is suspended, said after it runs again: one that is stopped while it
 	 * holds malloc's or dyld's lock would otherwise hang this one in say() or dladdr() */
-	static uintptr_t pcs[18];
+	uintptr_t pcs[18];
 
-	if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+	kern_return_t kr = task_threads(mach_task_self(), &threads, &count);
+	if (kr != KERN_SUCCESS) {
+		say("redwood: sample %s pid %d: task_threads failed %d\n", tag, getpid(), kr);
+		mach_port_deallocate(mach_task_self(), self);
 		return;
 	}
-	say("redwood: sample %s: %u threads\n", tag, count);
+	mach_timebase_info_data_t tb;
+	uint64_t sec = 0;
+	if (mach_timebase_info(&tb) == KERN_SUCCESS && tb.denom != 0) {
+		sec = mach_absolute_time() * tb.numer / tb.denom / NSEC_PER_SEC;
+	}
+	say("redwood: sample %s: %u threads pid %d uptime %llu s\n", tag, count, getpid(), (unsigned long long)sec);
 	for (unsigned t = 0; t < count; t++) {
 		arm_thread_state64_t st;
 		mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
@@ -1805,6 +1825,11 @@ rw_sample(void *context)
 	mach_port_deallocate(mach_task_self(), self);
 }
 
+#if defined(DADA_DUAL32_RECOVERY) && defined(DADA_MIGRATION_ACTIVITY)
+#include "migration_activity.h"
+#include <mach-o/dyld.h>
+#endif
+
 static void
 rw_schedule_samples(const char *tag)
 {
@@ -1812,6 +1837,43 @@ rw_schedule_samples(const char *tag)
 	size_t size = sizeof(args) - 1;
 
 	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "sample=0") != NULL) {
+		return;
+	}
+	/* Opt-in, bounded coverage for migrations outlasting the normal early samples.
+	 * Serialize samples so two delayed callbacks never suspend one another. */
+	int late = 0;
+	for (const char *p = args; (p = strstr(p, "bootdiag=1")) != NULL; p++) {
+		if ((p == args || p[-1] == ' ') && (p[10] == 0 || p[10] == ' ')) {
+			late = 1;
+			break;
+		}
+	}
+	if (late) {
+		dispatch_queue_t q = dispatch_queue_create("dada.bootdiag", DISPATCH_QUEUE_SERIAL);
+		dispatch_time_t start = dispatch_time(DISPATCH_TIME_NOW, 0);
+#if defined(DADA_DUAL32_RECOVERY) && defined(DADA_MIGRATION_ACTIVITY)
+		int worker = !strcmp(tag, "datamigrator") || !strcmp(tag, "migrationpluginwrapper");
+		if (worker || !strcmp(tag, "backboardd")) {
+			dispatch_after_f(dispatch_time(start, 5 * NSEC_PER_SEC), q, (void *)tag, rw_migration_activity);
+			for (int64_t sec = 30; sec <= 4500; sec += 30)
+				dispatch_after_f(dispatch_time(start, sec * NSEC_PER_SEC), q, (void *)tag, rw_migration_activity);
+		}
+		if (worker) {
+			int delay = !strcmp(tag, "datamigrator") ? 12 : 20;
+			say("redwood: V98c worker %s pid=%d self sampling enabled\n", tag, getpid());
+			for (int64_t sec = delay; sec <= 4500; sec += sec < 180 ? 30 : 180)
+				dispatch_after_f(dispatch_time(start, sec * NSEC_PER_SEC), q, (void *)tag, rw_sample);
+			dispatch_release(q);
+			return;
+		}
+#endif
+		say("redwood: bootdiag %s pid %d: early samples and every 180s through 4500s\n", tag, getpid());
+		dispatch_after_f(dispatch_time(start, 90 * NSEC_PER_SEC), q, (void *)tag, rw_sample);
+		dispatch_after_f(dispatch_time(start, 150 * NSEC_PER_SEC), q, (void *)tag, rw_sample);
+		for (int64_t sec = 180; sec <= 4500; sec += 180) {
+			dispatch_after_f(dispatch_time(start, sec * NSEC_PER_SEC), q, (void *)tag, rw_sample);
+		}
+		dispatch_release(q);
 		return;
 	}
 	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), (void *)tag,
@@ -1827,6 +1889,21 @@ redwood26_init(void)
 	const char *name = getprogname();
 
 	say("redwood: loaded into %s (pid %d)\n", name ? name : "?", getpid());
+#if defined(DADA_DUAL32_RECOVERY) && defined(DADA_MIGRATION_ACTIVITY)
+	/* Only collect self samples here. No UI setup or changes to migration. */
+	char executable[1024];
+	uint32_t capacity = sizeof(executable);
+	if (_NSGetExecutablePath(executable, &capacity) == 0 && strrchr(executable, '/'))
+		name = strrchr(executable, '/') + 1;
+	if (name && (!strcmp(name, "com.apple.datamigrator") || !strcmp(name, "datamigrator"))) {
+		rw_schedule_samples("datamigrator");
+		return;
+	}
+	if (name && (!strcmp(name, "com.apple.migrationpluginwrapper") || !strcmp(name, "migrationpluginwrapper"))) {
+		rw_schedule_samples("migrationpluginwrapper");
+		return;
+	}
+#endif
 	caenv_from_bootargs();
 	if (name != NULL && strcmp(name, "backboardd") == 0) {
 		input_start();

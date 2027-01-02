@@ -50,6 +50,23 @@ struct user_hfs_mount_args {
 
 _Static_assert(sizeof(struct user_hfs_mount_args) == 48, "hfs_mount_args ABI mismatch");
 
+/* The recovery build is only for an existing, populated Dual32 data partition.
+ * Make this a build invariant even if a boot argument is lost or truncated. */
+#ifdef DADA_DUAL32_RECOVERY
+#define DUAL32_ONLY 1
+#else
+#define DUAL32_ONLY 0
+#endif
+
+static void __attribute__((noreturn))
+stop_data_init(const char *reason)
+{
+	printf("init: Dual32 stopped before launchd: %s\n", reason);
+	for (;;) {
+		usleep(1000000);
+	}
+}
+
 static int var_hfs_active;
 static int var_hfs_migrated;
 
@@ -174,6 +191,7 @@ synthetic_dir(const char *path)
 #ifndef EINVAL
 #define EINVAL 22
 #define EEXIST 17
+#define ENOENT 2
 #endif
 /*
  * Mount a cryptex on /private/preboot/Cryptexes/NAME: container C (",c=N") of md0, or, when md0 has
@@ -1000,7 +1018,7 @@ hfs_header_is_valid(const uint8_t *blk0, size_t len, int require_journal)
 	if (sig != HFSX_SIG_WORD || ver != HFSX_VERSION || bsize != HFSX_BLOCK_SIZE) {
 		return 0;
 	}
-	if (total_blocks == 0 || total_blocks > HFSX_MAX_UFS_HFS_BLOCKS) {
+	if ((DUAL32_ONLY && total_blocks != 3145728u) || total_blocks == 0 || total_blocks > HFSX_MAX_UFS_HFS_BLOCKS) {
 		return 0;
 	}
 	if (require_journal) {
@@ -1133,21 +1151,24 @@ var_fs_hfs_try_mount(int *freshly_formatted_out)
 	if (vfs == NULL || strcmp(vfs, "hfs") != 0) {
 		return 0;
 	}
-	printf("  var_fs=hfs: native 21.6 GiB HFSX+Journal /private/var requested\n");
+	printf("  var_fs=hfs: native HFSX+Journal /private/var requested\n");
 	if (sysctlbyname("kern.redwood.ufs_hfs_ready", &ready, &rlen, NULL, 0) != 0 || ready == 0) {
-		printf("  var_fs=hfs: kern.redwood.ufs_hfs_ready=%u -> fallback to ramfs\n", ready);
+		printf("  var_fs=hfs: kern.redwood.ufs_hfs_ready=%u\n", ready);
 		return 0;
 	}
 	if (stat("/dev/ufs_hfs", &st) != 0 || stat("/dev/rufs_hfs", &st) != 0) {
-		printf("  var_fs=hfs: /dev/[r]ufs_hfs missing -> fallback to ramfs\n");
+		printf("  var_fs=hfs: /dev/[r]ufs_hfs missing\n");
 		return 0;
 	}
 	valid = probe_ufs_hfs_header(1);
 	if (valid < 0) {
-		printf("  var_fs=hfs: probe I/O error -> fallback to ramfs\n");
+		printf("  var_fs=hfs: probe I/O error\n");
 		return 0;
 	}
 	if (valid == 0) {
+		if (DUAL32_ONLY) {
+			stop_data_init("expected existing journaled 12 GiB HFSX, formatting disabled");
+		}
 		char *newfs_argv[] = {
 			(char *)newfs_path,
 			(char *)"-s",
@@ -1162,26 +1183,29 @@ var_fs_hfs_try_mount(int *freshly_formatted_out)
 		};
 
 		if (stat(newfs_path, &st) != 0) {
-			printf("  var_fs=hfs: %s missing -> fallback to ramfs\n", newfs_path);
+			printf("  var_fs=hfs: %s missing\n", newfs_path);
 			return 0;
 		}
 		printf("  var_fs=hfs: formatting 21.6 GiB HFSX+Journal (-s -J 16M -b 4096) on /dev/rufs_hfs\n");
 		rc = run_tool(newfs_argv);
 		if (rc != 0) {
-			printf("  var_fs=hfs: newfs_hfs exited %d -> fallback to ramfs\n", rc);
+			printf("  var_fs=hfs: newfs_hfs exited %d\n", rc);
 			return 0;
 		}
 		if (probe_ufs_hfs_header(1) != 1) {
-			printf("  var_fs=hfs: post-format HFSX header check failed -> fallback to ramfs\n");
+			printf("  var_fs=hfs: post-format HFSX header check failed\n");
 			return 0;
 		}
 		*freshly_formatted_out = 1;
 		printf("  var_fs=hfs: newfs_hfs succeeded ('HX' v5 4096B journaled)\n");
 	} else {
-		printf("  var_fs=hfs: existing 21.6 GiB HFSX+Journal volume verified on /dev/rufs_hfs\n");
+		printf("  var_fs=hfs: existing HFSX+Journal volume verified on /dev/rufs_hfs\n");
 	}
 	if (mount_ufs_hfs()) {
 		return 1;
+	}
+	if (DUAL32_ONLY) {
+		stop_data_init("mount failed, automatic repair and ramfs disabled");
 	}
 	if (!*freshly_formatted_out && stat(fsck_path, &st) == 0) {
 		char *fsck_argv[] = {
@@ -1202,23 +1226,172 @@ var_fs_hfs_try_mount(int *freshly_formatted_out)
 	return 0;
 }
 
+/* Accept only the exact migration paths in the 23G90 template. */
+static int
+migration_path(const char *p)
+{
+	static const char mobile[] = "/private/var/mobile/Library/Preferences/";
+	static const char root[] = "/private/var/root/Library/Preferences/";
+	int is_mobile = strncmp(p, mobile, sizeof(mobile)-1) == 0;
+	if (!is_mobile && strncmp(p, root, sizeof(root)-1) != 0) {
+		return 0;
+	}
+	p += is_mobile ? sizeof(mobile)-1 : sizeof(root)-1;
+	return strcmp(p, "ByHost/com.apple.migration..plist") == 0 ||
+	    strcmp(p, "ByHost/com.apple.migration.plist") == 0 ||
+	    strcmp(p, "com.apple.migration.plist") == 0 ||
+	    (is_mobile && strcmp(p, "com.apple.DataMigration.plist") == 0);
+}
+
+static int
+buf_has_ascii(const char *hay, size_t hay_len, const char *needle)
+{
+	size_t nlen = strlen(needle);
+	if (nlen == 0 || hay_len < nlen) {
+		return 0;
+	}
+	for (size_t i = 0; i + nlen <= hay_len; i++) {
+		if (memcmp(hay + i, needle, nlen) == 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* Recover an empty/prefix-truncated migration seed, OR an incomplete initial
+ * com.apple.migration.plist / com.apple.springboard.plist left behind by Boot #1's
+ * 16 KiB var.skel truncation (missing LastSystemVersion+DMLastMigrationResults or
+ * missing BKNoWatchdogs+SBAutoLockTime). Keep a hard link to the original.
+ * Never follow a symlink or replace a file shared under another name. */
+static int
+repair_partial_seed(const char *src, const char *dst, struct stat *st, int mode, int uid, int gid)
+{
+	char original[1024], data[4096], tmp[256], saved[256];
+	if (strlen(dst) + sizeof(".v98b-original") > sizeof(saved) || (st->st_mode & S_IFMT) != S_IFREG ||
+	    st->st_nlink != 1 || st->st_size < 0 || st->st_size > (off_t)sizeof(data)) {
+		return 0;
+	}
+	int is_mig = migration_path(dst);
+	int is_mobile_mig = strcmp(dst, "/private/var/mobile/Library/Preferences/com.apple.migration.plist") == 0;
+	int is_sb = strcmp(dst, "/private/var/mobile/Library/Preferences/com.apple.springboard.plist") == 0;
+	if (!is_mig && !is_sb) {
+		return 0;
+	}
+	long src_len = read_whole(src, original, sizeof(original));
+	if (src_len <= 0) {
+		return 0;
+	}
+	long dst_len = read_whole(dst, data, sizeof(data));
+	if (dst_len != st->st_size) {
+		return 0;
+	}
+	int should_repair = 0;
+	if (is_mig && src_len == 578 && dst_len < 578 && memcmp(data, original, (size_t)dst_len) == 0) {
+		should_repair = 1;
+	} else if (is_mobile_mig && src_len == 578 &&
+	    !buf_has_ascii(data, (size_t)dst_len, "LastSystemVersion") &&
+	    !buf_has_ascii(data, (size_t)dst_len, "DMLastMigrationResults")) {
+		should_repair = 1;
+	} else if (is_sb && src_len == 369 &&
+	    !buf_has_ascii(data, (size_t)dst_len, "BKNoWatchdogs") &&
+	    !buf_has_ascii(data, (size_t)dst_len, "SBAutoLockTime")) {
+		should_repair = 1;
+	}
+	if (!should_repair) {
+		return 0;
+	}
+	strcpy(tmp, join(dst, ".v98b-new", ""));
+	strcpy(saved, join(dst, ".v98b-original", ""));
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) {
+		return -1;
+	}
+	int ok = write(fd, original, (size_t)src_len) == src_len && chown(tmp, uid, gid) == 0 &&
+	    chmod(tmp, mode) == 0 && fsync(fd) == 0;
+	int backed_up = (link(dst, saved) == 0 || errno == EEXIST);
+	if (close(fd) != 0 || !ok || !backed_up) {
+		unlink(tmp);
+		return -1;
+	}
+	if (rename(tmp, dst) != 0) {
+		unlink(tmp);
+		return -1;
+	}
+	mini_sync();
+	return 1;
+}
+
+/* Report equality only. A changed preference can be valid user state. */
+static void
+audit_migration_seed(const char *src, const char *dst, long long expected, long long actual)
+{
+	static char original[4096], installed[4096];
+	if (!migration_path(dst)) {
+		return;
+	}
+	const char *result = "unreadable";
+	if (expected > 0 && actual >= 0) {
+		if (expected != actual) {
+			result = "different";
+		} else if (expected < (long long)sizeof(original) &&
+		    read_whole(src, original, sizeof(original)) == expected &&
+		    read_whole(dst, installed, sizeof(installed)) == actual) {
+			result = memcmp(original, installed, (size_t)actual) == 0 ? "same" : "different";
+		}
+	}
+	printf("bootdiag: migration seed %s %s\n", result, dst);
+}
+
+#ifdef DADA_INSTALL_REPAIR
+#include "dual32_install.h"
+#include "dual32_postload.h"
+#endif
+
 static void
 mount_writable(void)
 {
-	static char skeleton[16384];
+	/* The daily manifest is 20175 bytes. Never execute a partial file row. */
+	static char skeleton[32768];
 	static const char *const markers[] = { "/private/var/db/diagnostics/.migrated",
 		                               "/private/var/db/diagnostics/timesync/.migrated", "/private/var/db/uuidtext/.migrated" };
 	static const char hfs_migrated_marker[] = "/private/var/.redwood_hfs_migrated";
 	int ok, fd, made = 0, files = 0, hfs_fresh = 0;
+	int kept = 0, copied = 0, failed = 0;
+	const char *diag_arg = boot_arg("bootdiag");
+	int diag = diag_arg && strcmp(diag_arg, "1") == 0;
 	const char *jb;
 	struct stat st;
 
+	/*
+	 * the wall clock: the phone has no RTC driver here, so the date stays at 1 Jan 1970 and the lock
+	 * screen's wallpaper (Mercury, which follows the time of day) and every calendar are wrong; the
+	 * host passes its time as epoch=SECONDS (tools/dada-run.sh), a little before the kernel starts
+	 */
+	{
+		const char *e = boot_arg("epoch");
+		struct timeval tv = { 0, 0 };
+
+		for (; e && *e >= '0' && *e <= '9'; e++) {
+			tv.tv_sec = tv.tv_sec * 10 + (*e - '0');
+		}
+
+		if (tv.tv_sec > 1600000000) {
+			printf("  wall clock set to %ld: %s\n", (long)tv.tv_sec, settimeofday(&tv, NULL) == 0 ? "ok" : strerror(errno));
+		}
+	}
+
 	printf("\n-- writable filesystem --\n");
 	var_hfs_active = var_fs_hfs_try_mount(&hfs_fresh);
+	if (DUAL32_ONLY && !var_hfs_active) {
+		stop_data_init("persistent HFSX required, no fallback");
+	}
 	if (var_hfs_active) {
 		ok = 1;
-		check(1, "mount native 21.6 GiB HFSX+Journal /dev/ufs_hfs on /private/var (var_fs=hfs)");
+		check(1, "mount native HFSX+Journal /dev/ufs_hfs on /private/var (var_fs=hfs)");
 		var_hfs_migrated = (!hfs_fresh && stat(hfs_migrated_marker, &st) == 0);
+		if (DUAL32_ONLY && !var_hfs_migrated) {
+			stop_data_init("existing volume marker missing, no legacy import");
+		}
 		if (var_hfs_migrated) {
 			printf("  var_fs=hfs: persistent volume already migrated; cleaning transient dirs\n");
 			clear_dir_contents("/private/var/tmp", 0);
@@ -1234,7 +1407,15 @@ mount_writable(void)
 	}
 
 	/* the directories of the data volume, as listed in the template that ships with iOS (ios165/mkvarskel.py) */
-	read_whole(in_image("/etc/var.skel"), skeleton, sizeof(skeleton));
+	const char *manifest = in_image("/etc/var.skel");
+	if (stat(manifest, &st) != 0 || st.st_size <= 0 ||
+	    st.st_size >= (off_t)sizeof(skeleton) ||
+	    read_whole(manifest, skeleton, sizeof(skeleton)) != st.st_size ||
+	    skeleton[st.st_size - 1] != '\n') {
+		printf("init: var.skel missing, oversized or incomplete; skipping seed records\n");
+		skeleton[0] = 0;
+		ok = 0;
+	}
 	for (char *line = skeleton; ok && *line;) {
 		char *end = strchr(line, '\n'), *f[6];
 		int count;
@@ -1258,11 +1439,39 @@ mount_writable(void)
 			symlink(f[1], f[2]);
 		} else if (count == 6 && f[0][0] == 'f') {
 			/* Never overwrite existing persistent user files on an already-migrated HFSX volume. */
-			if (!var_hfs_migrated || stat(f[4], &st) != 0) {
-				if (!copy_file(in_image(f[5]), f[4], (int)parse_number(f[1], 8), (int)parse_number(f[2], 10),
-				    (int)parse_number(f[3], 10))) {
-					printf("  %s: %s\n", f[4], strerror(errno));
+			const char *action;
+			if (var_hfs_migrated && lstat(f[4], &st) == 0) {
+				int repaired = DUAL32_ONLY ? repair_partial_seed(in_image(f[5]), f[4], &st,
+				    (int)parse_number(f[1], 8), (int)parse_number(f[2], 10), (int)parse_number(f[3], 10)) : 0;
+				if ((st.st_mode & S_IFMT) != S_IFREG || repaired < 0) {
+					action = "existing-error";
+					failed++;
+				} else if (repaired) {
+					action = "repaired";
+					copied++;
+				} else {
+					action = "kept";
+					kept++;
 				}
+			} else if (var_hfs_migrated && errno != ENOENT) {
+				printf("  cannot inspect %s: %s\n", f[4], strerror(errno));
+				action = "stat-error";
+				failed++;
+			} else if (copy_file(in_image(f[5]), f[4], (int)parse_number(f[1], 8),
+			    (int)parse_number(f[2], 10), (int)parse_number(f[3], 10))) {
+				action = "copied";
+				copied++;
+			} else {
+				printf("  %s: %s\n", f[4], strerror(errno));
+				action = "copy-error";
+				failed++;
+			}
+			if (diag) {
+				struct stat src, dst;
+				long long expected = stat(in_image(f[5]), &src) == 0 ? src.st_size : -1;
+				long long actual = lstat(f[4], &dst) == 0 && (dst.st_mode & S_IFMT) == S_IFREG ? dst.st_size : -1;
+				printf("bootdiag: seed %s source=%lld dest=%lld %s\n", action, expected, actual, f[4]);
+				audit_migration_seed(in_image(f[5]), f[4], expected, actual);
 			}
 			files++;
 		}
@@ -1281,7 +1490,20 @@ mount_writable(void)
 		close(fd);
 	}
 	printf("  %d directories, %d files\n", made, files);
+	if (diag) {
+		printf("bootdiag: seeds copied=%d kept=%d errors=%d\n", copied, kept, failed);
+	}
 	check(ok && made > 50, "create the directories of the data volume");
+	check(ok && files > 0 && failed == 0 && copied + kept == files, "process the data volume seed files");
+	if (DUAL32_ONLY && (!ok || files != 20 || failed || copied + kept != files)) {
+		stop_data_init("incomplete 23G90 template");
+	}
+#ifdef DADA_INSTALL_REPAIR
+	if (DUAL32_ONLY && var_hfs_active && var_hfs_migrated && ok) {
+		ix_restore_directories();
+		dual32_post_load_setup();
+	}
+#endif
 	if (ok && !var_hfs_migrated) {
 		var_pack();
 	}
@@ -1335,24 +1557,6 @@ mount_writable(void)
 				close(pfd);
 			}
 			printf("  bluetoothd's low-power-core scan off: %s\n", good ? "set" : strerror(errno));
-		}
-	}
-
-	/*
-	 * the wall clock: the phone has no RTC driver here, so the date stays at 1 Jan 1970 and the lock
-	 * screen's wallpaper (Mercury, which follows the time of day) and every calendar are wrong; the
-	 * host passes its time as epoch=SECONDS (tools/dada-run.sh), a little before the kernel starts
-	 */
-	{
-		const char *e = boot_arg("epoch");
-		struct timeval tv = { 0, 0 };
-
-		for (; e && *e >= '0' && *e <= '9'; e++) {
-			tv.tv_sec = tv.tv_sec * 10 + (*e - '0');
-		}
-
-		if (tv.tv_sec > 1600000000) {
-			printf("  wall clock set to %ld: %s\n", (long)tv.tv_sec, settimeofday(&tv, NULL) == 0 ? "ok" : strerror(errno));
 		}
 	}
 
@@ -1456,7 +1660,7 @@ restore_var(void)
 	char *argv[3];
 	int rc;
 
-	if (var_hfs_active && var_hfs_migrated) {
+	if (DUAL32_ONLY || (var_hfs_active && var_hfs_migrated)) {
 		printf("\n-- native HFSX+Journal /private/var ready (persistent, skipping var_store load) --\n");
 		return;
 	}
